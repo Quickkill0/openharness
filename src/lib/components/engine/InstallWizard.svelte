@@ -40,11 +40,14 @@
 		if (s.kind !== 'available') return null;
 		return `${s.name} (driver ${s.driver_version}, CUDA ${s.cuda_major}.${s.cuda_minor})`;
 	});
-	// Mirrors engine_install's auto-detect: the CUDA 12.4 build needs a driver
-	// that runs CUDA 12 (cuda_major is the driver's CUDA version).
-	const installsCuda = $derived(
-		gpuStore.status.kind === 'available' && gpuStore.status.cuda_major >= 12
-	);
+	// Mirrors engine_install's auto-detect (engine::detect_variant): the CUDA
+	// 12.4 build needs a driver that runs CUDA 12.4 or newer (cuda_major /
+	// cuda_minor are the driver's CUDA version).
+	const installsCuda = $derived.by(() => {
+		const s = gpuStore.status;
+		if (s.kind !== 'available') return false;
+		return s.cuda_major > 12 || (s.cuda_major === 12 && s.cuda_minor >= 4);
+	});
 
 	function bytesToMB(b: number): string {
 		return `${(b / (1024 * 1024)).toFixed(0)} MB`;
@@ -260,7 +263,7 @@
 												→ <span class="text-primary">CUDA 12.4 build</span> will be installed
 											{:else}
 												→ <span class="text-foreground">CPU build</span> will be installed: this driver
-												can't run CUDA 12. Update the NVIDIA driver to use the GPU.
+												can't run CUDA 12.4. Update the NVIDIA driver to use the GPU.
 											{/if}
 										</p>
 									</div>
