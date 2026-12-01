@@ -40,7 +40,11 @@
 		if (s.kind !== 'available') return null;
 		return `${s.name} (driver ${s.driver_version}, CUDA ${s.cuda_major}.${s.cuda_minor})`;
 	});
-	const variantLabel = $derived(gpuStore.hasGpu ? 'CUDA 12.4 build' : 'CPU build');
+	// Mirrors engine_install's auto-detect: the CUDA 12.4 build needs a driver
+	// that runs CUDA 12 (cuda_major is the driver's CUDA version).
+	const installsCuda = $derived(
+		gpuStore.status.kind === 'available' && gpuStore.status.cuda_major >= 12
+	);
 
 	function bytesToMB(b: number): string {
 		return `${(b / (1024 * 1024)).toFixed(0)} MB`;
@@ -252,7 +256,12 @@
 										<p class="text-xs font-medium text-foreground">Detected NVIDIA GPU</p>
 										<p class="mt-0.5 break-words text-xs text-muted-foreground">{gpuLine}</p>
 										<p class="mt-1 text-[11px] text-muted-foreground">
-											→ <span class="text-primary">CUDA 12.4 build</span> will be installed
+											{#if installsCuda}
+												→ <span class="text-primary">CUDA 12.4 build</span> will be installed
+											{:else}
+												→ <span class="text-foreground">CPU build</span> will be installed: this driver
+												can't run CUDA 12. Update the NVIDIA driver to use the GPU.
+											{/if}
 										</p>
 									</div>
 								</div>

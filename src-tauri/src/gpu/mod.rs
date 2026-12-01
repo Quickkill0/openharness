@@ -29,6 +29,8 @@ pub enum GpuStatus {
 pub struct GpuMetrics {
     pub name: String,
     pub driver_version: String,
+    /// The driver's CUDA version (12.4 means it runs CUDA 12.4 builds), not
+    /// the card's compute capability.
     pub cuda_major: u32,
     pub cuda_minor: u32,
     pub vram_total_mb: u64,
@@ -140,8 +142,8 @@ fn spawn_poll_loop(
                 Ok(s) => GpuStatus::Available(GpuMetrics {
                     name: s.name,
                     driver_version: s.driver_version,
-                    cuda_major: s.cuda_capability.0,
-                    cuda_minor: s.cuda_capability.1,
+                    cuda_major: s.cuda_driver_version.0,
+                    cuda_minor: s.cuda_driver_version.1,
                     vram_total_mb: s.vram_total_mb,
                     vram_used_mb: s.vram_used_mb,
                     vram_free_mb: s.vram_free_mb,
@@ -221,7 +223,7 @@ mod tests {
                 sample: GpuSample {
                     name: "Test GPU".to_string(),
                     driver_version: "535.00".to_string(),
-                    cuda_capability: (8, 6),
+                    cuda_driver_version: (12, 2),
                     vram_total_mb: 8192,
                     vram_used_mb: 1024,
                     vram_free_mb: 7168,
@@ -258,7 +260,7 @@ mod tests {
                 sample: GpuSample {
                     name: "Transient GPU".to_string(),
                     driver_version: "535.00".to_string(),
-                    cuda_capability: (7, 5),
+                    cuda_driver_version: (12, 2),
                     vram_total_mb: 4096,
                     vram_used_mb: 512,
                     vram_free_mb: 3584,
@@ -291,8 +293,8 @@ mod tests {
             GpuStatus::Available(m) => {
                 assert_eq!(m.name, "Test GPU");
                 assert_eq!(m.driver_version, "535.00");
-                assert_eq!(m.cuda_major, 8);
-                assert_eq!(m.cuda_minor, 6);
+                assert_eq!(m.cuda_major, 12);
+                assert_eq!(m.cuda_minor, 2);
                 assert_eq!(m.vram_total_mb, 8192);
                 assert_eq!(m.vram_used_mb, 1024);
                 assert_eq!(m.vram_free_mb, 7168);
