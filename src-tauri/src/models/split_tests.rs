@@ -89,8 +89,11 @@ async fn split_capabilities_follow_task_or_header_and_sizes_preserve_other_forma
         ("bert", None, Some(Workflow::Embeddings)),
         ("bert", Some("feature-extraction"), Some(Workflow::Embeddings)),
         ("qwen_image", None, Some(Workflow::Image)),
-        // Keep the existing explicit-image-task refusal; never mislabel it as Chat.
-        ("qwen_image", Some("text-to-image"), None),
+        // A card-tagged image task on a supported diffusion arch runs in the
+        // image worker; never mislabel it as Chat.
+        ("qwen_image", Some("text-to-image"), Some(Workflow::Image)),
+        // Other diffusion GGUFs with an image task stay refused.
+        ("auraflow", Some("text-to-image"), None),
     ] {
         let files = fixture_files(dir.path(), &format!("{arch}/{}", task.unwrap_or("no-task")));
         let mut header = Vec::new();

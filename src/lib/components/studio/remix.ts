@@ -64,6 +64,10 @@ export interface ImageRemix {
 	negative: string;
 	seed: string;
 	numImages?: number;
+	/** Starting image of an img2img / edit run, or null for text-to-image. */
+	initImage: string | null;
+	/** img2img strength, when the run had one. */
+	strength?: number;
 	/** Path to select, or null to keep the current model. */
 	model: string | null;
 	/** Present only when the source model is installed. */
@@ -85,6 +89,8 @@ export function imageRemix(a: Asset, installed: RemixModel[]): ImageRemix {
 		negative: str(p, 'negative_prompt') ?? '',
 		seed: p['seed'] != null ? String(p['seed']) : '',
 		numImages: num(p, 'num_images'),
+		initImage: str(p, 'init_image') ?? null,
+		strength: num(p, 'strength'),
 		model: null,
 		custom: false,
 		note: null,

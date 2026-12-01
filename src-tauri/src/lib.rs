@@ -346,6 +346,7 @@ pub fn run() {
             commands::generation::delete_generation_job,
             commands::generation::subscribe_generation_progress,
             commands::generation::save_voice_capture,
+            commands::generation::save_image_input,
             // Qwen3-TTS engine
             commands::tts::tts_status,
             commands::tts::tts_installed,

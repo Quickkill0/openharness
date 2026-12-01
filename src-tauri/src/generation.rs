@@ -74,6 +74,10 @@ pub async fn submit(
             if let Some(arch) = &m.caps.companion_arch {
                 params["companion_arch"] = Value::String(arch.clone());
             }
+        } else if task == "text_to_image" {
+            if let Some(arch) = single_file_image_arch(m) {
+                params["arch"] = Value::String(arch.into());
+            }
         }
     }
 
@@ -114,6 +118,16 @@ pub async fn submit(
     }
 
     Ok(SubmitOutcome::Submitted { job_id })
+}
+
+/// Loader override for single-file image checkpoints the UI's family hint
+/// can't express: a Kontext `.safetensors` is "flux" to the form (same
+/// presets) but needs the worker's Kontext loader. Diffusers folders name
+/// their own pipeline, so they never need one.
+fn single_file_image_arch(m: &InstalledModel) -> Option<&'static str> {
+    let single_file = m.format != "diffusers-dir" && m.format != "gguf";
+    (single_file && m.caps.image_edit && m.caps.image_arch.as_deref() == Some("flux"))
+        .then_some("flux_kontext")
 }
 
 /// Result of a W1 explicit pipeline preload.
@@ -164,6 +178,9 @@ pub async fn preload_pipeline(
     if task == "text_to_image" {
         if let Some(arch) = &model.caps.image_arch {
             params["arch"] = Value::String(arch.clone());
+        }
+        if let Some(arch) = single_file_image_arch(model) {
+            params["arch"] = Value::String(arch.into());
         }
     }
     // Single-file diffusion GGUFs must reach the worker's GGUF assembly branch

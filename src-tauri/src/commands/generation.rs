@@ -202,6 +202,34 @@ pub async fn save_voice_capture(
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Starting-image formats the image pipeline accepts (lower-case extensions).
+const IMAGE_INPUT_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp"];
+
+/// Persist an image the user picked, dropped or pasted into Studio so the
+/// image pipeline can start from it (img2img / edit). Takes base64 bytes,
+/// writes them under the assets dir's `inputs\`, returns the absolute path.
+#[tauri::command]
+pub async fn save_image_input(data_b64: String, ext: String) -> Result<String, AppError> {
+    use base64::Engine as _;
+    let ext = ext.to_ascii_lowercase();
+    if !IMAGE_INPUT_EXTS.contains(&ext.as_str()) {
+        return Err(AppError::Other(format!(
+            "unsupported image type .{ext} — use PNG, JPEG, WebP or BMP"
+        )));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_b64.as_bytes())
+        .map_err(|e| AppError::Other(format!("invalid base64 image payload: {e}")))?;
+    if bytes.is_empty() {
+        return Err(AppError::Other("empty image payload".into()));
+    }
+    let dir = crate::config::assets_dir().join("inputs");
+    tokio::fs::create_dir_all(&dir).await?;
+    let path = dir.join(format!("input-{}.{ext}", uuid::Uuid::new_v4()));
+    tokio::fs::write(&path, &bytes).await?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// Subscribe to the live job-event stream (progress/done/error for ALL jobs;
 /// the frontend correlates by `job_id`). Single-subscriber semantics.
 ///

@@ -313,8 +313,17 @@ function resolveMockCaps(m: CapsInput): ModelCaps {
 		image_arch: null,
 		gguf_diffusion: false,
 		companion_arch: null,
+		image_edit: false,
+		edit_requires_image: false,
 		reason: null,
 	};
+	// Mirrors image_edit_kind() in capabilities.rs: name tokens only.
+	const squashed = `${m.repo_id} ${m.display_name}`.toLowerCase().replace(/[^a-z0-9]/g, '');
+	const editKind: { image_edit: boolean; edit_requires_image: boolean } = squashed.includes('qwenimageedit')
+		? { image_edit: true, edit_requires_image: true }
+		: squashed.includes('kontext')
+			? { image_edit: true, edit_requires_image: false }
+			: { image_edit: false, edit_requires_image: false };
 	if (m.architecture === 'qwen3-tts') {
 		// Mirror qwen_talker_mode() in capabilities.rs: variant token from the
 		// repo id + display name, separators collapsed; "base" word-bounded.
@@ -393,13 +402,15 @@ function resolveMockCaps(m: CapsInput): ModelCaps {
 			};
 		if (diffusion[arch]) {
 			const { pipeline, workflow } = diffusion[arch];
+			const qwenEdit = arch === 'qwen_image' && editKind.image_edit;
 			return {
 				...none,
+				...(qwenEdit ? editKind : {}),
 				runtime: 'worker',
 				pipeline,
 				workflows: [workflow],
 				gguf_diffusion: true,
-				companion_arch: arch,
+				companion_arch: qwenEdit ? 'qwen_image_edit' : arch,
 			};
 		}
 		// Known-but-unsupported DiT archs: honest not-runnable, never Chat/Agent.
@@ -446,6 +457,7 @@ function resolveMockCaps(m: CapsInput): ModelCaps {
 		case 'image-to-image':
 			return {
 				...none,
+				...editKind,
 				runtime: 'worker',
 				pipeline: 'text_to_image',
 				workflows: ['image'],
@@ -738,6 +750,30 @@ const MODELS_RAW = [
 		primary_sha256: null,
 		file_count: 1,
 		total_size: 16_800_000_000,
+		pinned: false,
+	},
+	{
+		// Same `qwen_image` arch as the text-to-image GGUF; the name makes it an
+		// edit model that needs a starting image.
+		id: 'qwen-image-edit-2511-gguf',
+		repo_id: 'unsloth/Qwen-Image-Edit-2511-GGUF',
+		revision: 'main',
+		display_name: 'Qwen-Image-Edit 2511 Q6_K',
+		architecture: 'qwen_image',
+		capability: 'other',
+		format: 'gguf' as const,
+		task: undefined,
+		local_path: null,
+		params_b: undefined,
+		quantization: 'Q6_K',
+		context_train: undefined,
+		installed_at: 1750505000,
+		primary_file_path: 'C:\\mock\\models\\qwen-image-edit-2511-Q6_K.gguf',
+		primary_file_size: 16_900_000_000,
+		primary_rel_path: 'qwen-image-edit-2511-Q6_K.gguf',
+		primary_sha256: null,
+		file_count: 1,
+		total_size: 16_900_000_000,
 		pinned: false,
 	},
 	{
@@ -3574,6 +3610,13 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
 			return [] as T;
 		case 'save_voice_capture':
 			return 'C:\\mock\\OpenHarness\\assets\\captures\\voice-mock.webm' as T;
+		case 'save_image_input': {
+			const ext = String(a['ext'] ?? '').toLowerCase();
+			if (!['png', 'jpg', 'jpeg', 'webp', 'bmp'].includes(ext)) {
+				throw new Error(`unsupported image type .${ext} — use PNG, JPEG, WebP or BMP`);
+			}
+			return `C:\\mock\\OpenHarness\\assets\\inputs\\input-${Date.now().toString(36)}.${ext}` as T;
+		}
 
 		// --- Python worker (M8) --------------------------------------------------
 		case 'worker_status':

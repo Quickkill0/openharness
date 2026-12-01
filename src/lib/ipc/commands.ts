@@ -566,6 +566,14 @@ export async function saveVoiceCapture(dataB64: string, ext?: string): Promise<s
 	return invoke<string>('save_voice_capture', { dataB64, ext });
 }
 
+/**
+ * Persist an image the user picked, dropped or pasted into Studio so the image
+ * pipeline can start from it (img2img / edit). Returns the absolute file path.
+ */
+export async function saveImageInput(dataB64: string, ext: string): Promise<string> {
+	return invoke<string>('save_image_input', { dataB64, ext });
+}
+
 // ---------------------------------------------------------------------------
 // Qwen3-TTS engine
 // ---------------------------------------------------------------------------

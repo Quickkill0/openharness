@@ -296,6 +296,13 @@ export interface ModelCaps {
 	gguf_diffusion: boolean;
 	/** Companion-pack key ('qwen_image' | 'ltxv' | 'wan') when gguf_diffusion. */
 	companion_arch: string | null;
+	/**
+	 * Instruction-edit image model (FLUX.1 Kontext, Qwen-Image-Edit): it reads a
+	 * starting image and the prompt says what to change; no img2img strength.
+	 */
+	image_edit: boolean;
+	/** With image_edit: the model can't run without a starting image. */
+	edit_requires_image: boolean;
 	/** Honest copy explaining why the model can't run, when it can't. */
 	reason: string | null;
 }

@@ -67,6 +67,8 @@ let _errors = $state<Partial<Record<GenerationTask, string>>>({});
 let _eviction = $state<EvictionPrompt | null>(null);
 /** A library asset waiting to be restored into its task page's form. */
 let _remix = $state<{ task: GenerationTask; asset: Asset } | null>(null);
+/** "Send to Edit": an image path waiting for the Image page's starting-image slot. */
+let _imageInput = $state<string | null>(null);
 /** Params snapshot per running job so results can show what produced them. */
 const jobParams = new Map<string, { task: GenerationTask; params: Record<string, unknown> }>();
 /**
@@ -121,6 +123,9 @@ export const studio = {
 	},
 	get remix() {
 		return _remix;
+	},
+	get imageInput() {
+		return _imageInput;
 	},
 	/**
 	 * Every task with a job in flight: Studio task pages plus headless jobs
@@ -433,6 +438,18 @@ export function takeRemix(task: GenerationTask): Asset | null {
 	const asset = _remix.asset;
 	_remix = null;
 	return asset;
+}
+
+/** "Send to Edit": hand an image to the Image page as its starting image. */
+export function requestImageInput(path: string): void {
+	_imageInput = path;
+}
+
+/** Claim the pending starting image (null when none is waiting). */
+export function takeImageInput(): string | null {
+	const path = _imageInput;
+	_imageInput = null;
+	return path;
 }
 
 export function clearError(task: GenerationTask): void {

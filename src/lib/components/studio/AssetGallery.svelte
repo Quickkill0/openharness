@@ -19,9 +19,11 @@
 	interface Props {
 		/** Restore an asset into its task page (the Studio page switches tabs). */
 		onremix?: (asset: Asset) => void;
+		/** "Edit": open an image in the Image tab as the starting image. */
+		onedit?: (asset: Asset) => void;
 	}
 
-	let { onremix }: Props = $props();
+	let { onremix, onedit }: Props = $props();
 
 	let assets = $state<Asset[]>([]);
 	let loading = $state(true);
@@ -289,6 +291,16 @@
 				>
 					<Icon name="trash" size={14} /> Delete
 				</button>
+				{#if selected.kind === 'image' && onedit}
+					<button
+						type="button"
+						class="wb-btn"
+						onclick={() => onedit?.(selected)}
+						title="Open in the Image tab as the starting image"
+					>
+						<Icon name="pencil" size={14} /> Edit
+					</button>
+				{/if}
 				<button
 					type="button"
 					class="wb-btn primary grow"
