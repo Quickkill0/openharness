@@ -62,18 +62,6 @@ jobs:
           SQLX_OFFLINE: "true"
         run: cargo check --all-targets
 
-      # DIAGNOSTIC (temporary, issue #1): repeat the parallel suite to catch the port race.
-      - name: "DIAG: repeat lib suite"
-        working-directory: src-tauri
-        continue-on-error: true
-        env:
-          SQLX_OFFLINE: "true"
-        run: |
-          for ($i = 1; $i -le 6; $i++) {
-            Write-Output "=== DIAG run $i"
-            cargo test --lib 2>&1 | Select-String -Pattern '\[diag\]|test result|cancelled_jit_with_expired'
-          }
-
       - name: Rust unit and integration tests
         working-directory: src-tauri
         env:

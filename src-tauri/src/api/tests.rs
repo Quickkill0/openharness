@@ -803,6 +803,35 @@ async fn running_listener_switches_both_bind_directions_on_same_port_and_rolls_b
     rig.stop().await;
 }
 
+// Issue #1: the app spawns llama-server, the worker and tts-server while the API
+// listens. Such a child must not inherit the listener and keep the port bound
+// after Stop, or Stop → Start on the same port fails while the child lives.
+#[tokio::test]
+async fn stopped_listener_port_is_free_while_a_child_spawned_during_serving_lives() {
+    let rig = Rig::new(true, false, BindAddress::HomeNetwork).await;
+    let port = rig.api.status().await.unwrap().settings.port;
+    let mut command = if cfg!(windows) {
+        let mut ping = std::process::Command::new("ping");
+        ping.args(["-n", "30", "127.0.0.1"]);
+        ping
+    } else {
+        let mut sleep = std::process::Command::new("sleep");
+        sleep.arg("30");
+        sleep
+    };
+    let mut child = command
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    rig.api.set_enabled(false).await.unwrap();
+    let rebound = std::net::TcpListener::bind((BindAddress::HomeNetwork.ip(), port));
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(rebound.expect("a child process kept the stopped API port bound"));
+    rig.api.set_enabled(true).await.unwrap();
+    rig.stop().await;
+}
+
 async fn eventually(label: &str, mut condition: impl FnMut() -> bool) {
     for _ in 0..10_000 {
         if condition() {
@@ -939,63 +968,9 @@ async fn cancelled_jit_with_expired_model_and_queued_idle_keeps_controls_respons
             let mut settings = rig.api.status().await.unwrap().settings;
             settings.bind = BindAddress::ThisPc;
             rig.api.update(settings).await.unwrap();
-        }
-        // While stopped, hold the same wildcard address/port to narrow the window
-        // in which a parallel test can be handed it before the re-enable below
-        // (issue #1). Only the instants before this bind and after the drop stay open.
-        let mut held = if rebind {
-            None
         } else {
-            let port = rig.api.status().await.unwrap().settings.port;
             rig.api.set_enabled(false).await.unwrap();
-            // DIAGNOSTIC (temporary, issue #1): who holds the port, and for how long.
-            let addr = (BindAddress::HomeNetwork.ip(), port);
-            let started = std::time::Instant::now();
-            let mut log = Vec::new();
-            let probe = |log: &mut Vec<String>, phase: &str| match std::net::TcpListener::bind(addr) {
-                Ok(l) => Some(l),
-                Err(e) => {
-                    let lo = std::net::TcpListener::bind(("127.0.0.1", port))
-                        .map(|_| ())
-                        .map_err(|e| e.raw_os_error());
-                    log.push(format!(
-                        "{phase} {:?}: any={:?} lo={lo:?}",
-                        started.elapsed(),
-                        e.raw_os_error()
-                    ));
-                    None
-                }
-            };
-            let mut holder = probe(&mut log, "immediate");
-            // Phase 1: let the runtime (and its IO driver) run, little real time passes.
-            for _ in 0..200 {
-                if holder.is_some() {
-                    break;
-                }
-                tokio::task::yield_now().await;
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                holder = probe(&mut log, "driver");
-            }
-            // Phase 2: real time passes, this runtime is blocked.
-            for _ in 0..300 {
-                if holder.is_some() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-                holder = probe(&mut log, "blocked");
-            }
-            if !log.is_empty() {
-                let n = log.len();
-                let head: Vec<_> = log.iter().take(3).collect();
-                panic!(
-                    "[diag] port {port} freed={} after {:?}; {n} failures; first {head:?}; last {:?}",
-                    holder.is_some(),
-                    started.elapsed(),
-                    log.last()
-                );
-            }
-            holder
-        };
+        }
         assert!(waiting.await.unwrap().is_err());
         // Advance beyond the next interval boundary (including timer-wheel rounding).
         tokio::time::advance(Duration::from_secs(2)).await;
@@ -1007,7 +982,6 @@ async fn cancelled_jit_with_expired_model_and_queued_idle_keeps_controls_respons
         tokio::time::resume();
         tokio::time::timeout(Duration::from_secs(1), async {
             if !rebind {
-                drop(held.take());
                 rig.api.set_enabled(true).await.unwrap();
             }
             assert!(rig.api.status().await.unwrap().running);
