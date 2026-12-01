@@ -421,33 +421,40 @@ impl UsageScanner {
     }
 }
 
-/// The content-part types llama-server (b12182) loads media from, wherever an
-/// OAI content array appears (chat messages, completion and embedding inputs).
-/// Its `oaicompat_content_load_media` reads `image_url.url`, and `data`, else
+/// The content-part types llama-server (b12182) loads media from. Its
+/// `oaicompat_content_load_media` reads `image_url.url`, and `data`, else
 /// `url`, of `input_audio` / `input_video` / `video_url`.
 const MEDIA_PART_TYPES: [&str; 4] = ["image_url", "input_audio", "input_video", "video_url"];
 
-/// Whether a media content part names its media by anything but inline data
-/// (a `data:` URL or bare base64). llama-server fetches `http…` media itself,
-/// following redirects, so with a multimodal model loaded a network client
-/// could make this PC reach hosts only it can see. Only objects whose `type`
-/// is a media part are checked, so a JSON schema or tool definition that
-/// merely has an `image_url` property is left alone.
-fn has_remote_media(v: &Value) -> bool {
-    match v {
-        Value::Object(map) => {
-            let media_type = map
-                .get("type")
-                .and_then(Value::as_str)
-                .filter(|t| MEDIA_PART_TYPES.contains(t));
-            if let Some(t) = media_type {
-                if !media_part_is_inline(map.get(t)) {
-                    return true;
-                }
-            }
-            map.values().any(has_remote_media)
-        }
-        Value::Array(items) => items.iter().any(has_remote_media),
+/// Whether the body names media by anything but inline data (a `data:` URL or
+/// bare base64). llama-server fetches `http…` media itself, following
+/// redirects, so with a multimodal model loaded a network client could make
+/// this PC reach hosts only it can see.
+///
+/// Only the content arrays llama-server loads media from are checked: chat
+/// `messages[].content`, and embedding entries (`input` / `content`, one entry
+/// or a list) shaped `{ "content": [...] }`; `prompt` is checked the same way
+/// as a precaution. Schemas, tool definitions and other fields describe the
+/// output and are never fetched, so they are left alone whatever they contain.
+fn has_remote_media(body: &Value) -> bool {
+    let messages = body.get("messages").and_then(Value::as_array).into_iter().flatten();
+    let entries = ["input", "content", "prompt"]
+        .iter()
+        .filter_map(|k| body.get(*k))
+        .flat_map(|v| match v {
+            Value::Array(items) => items.iter().collect::<Vec<_>>(),
+            other => vec![other],
+        });
+    messages
+        .chain(entries)
+        .filter_map(|holder| holder.get("content").and_then(Value::as_array))
+        .flatten()
+        .any(part_is_remote_media)
+}
+
+fn part_is_remote_media(part: &Value) -> bool {
+    match part.get("type").and_then(Value::as_str) {
+        Some(t) if MEDIA_PART_TYPES.contains(&t) => !media_part_is_inline(part.get(t)),
         _ => false,
     }
 }
@@ -521,5 +528,17 @@ mod media_tests {
             } } }]
         });
         assert!(!has_remote_media(&body));
+        // A schema literal shaped exactly like a media part describes the output, not input.
+        let literal = json!({
+            "model": "m",
+            "messages": [{ "role": "user", "content": "Give me the clip" }],
+            "response_format": { "type": "json_schema", "json_schema": { "name": "clip", "schema": {
+                "const": { "type": "video_url", "video_url": { "url": "https://example.com/v.mp4" } }
+            } } }
+        });
+        assert!(!has_remote_media(&literal));
+        // The same part inside a message is still refused.
+        let part = literal["response_format"]["json_schema"]["schema"]["const"].clone();
+        assert!(has_remote_media(&json!({ "model": "m", "messages": [{ "role": "user", "content": [part] }] })));
     }
 }

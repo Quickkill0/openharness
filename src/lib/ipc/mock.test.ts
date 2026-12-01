@@ -508,6 +508,14 @@ describe('vision mock backend', () => {
 		expect(projector.caps.reason).toContain('vision add-on');
 	});
 
+	it('pairs at read time, so deleting the projector unpairs the chat model', async () => {
+		const fresh = await emptyCard();
+		await fresh('delete_local_model', { id: 'gemma-3-4b-it-mmproj-f16' });
+		const chat = (await fresh<InstalledModel[]>('list_local_models')).find((m) => m.id === 'gemma-3-4b-it-q4_k_m')!;
+		expect(chat.caps.vision).toBeUndefined();
+		expect(chat.caps.mmproj_path).toBeUndefined();
+	});
+
 	it('refuses images for a text-only model and accepts them once a vision model is loaded', async () => {
 		vi.useFakeTimers();
 		const fresh = await emptyCard();

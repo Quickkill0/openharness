@@ -969,6 +969,9 @@ function pairMockVision<
 	const projectors = models.filter(isMockProjector);
 	for (const m of models) {
 		if (m.caps.runtime !== 'llama-server' || !m.caps.workflows.includes('chat')) continue;
+		// Read-time, like the backend: a deleted projector unpairs.
+		const { vision: _vision, mmproj_path: _mmproj, ...base } = m.caps;
+		m.caps = base;
 		const best = projectors
 			.filter((p) => p.repo_id === m.repo_id && p.primary_file_path)
 			.sort((a, b) => rank(a) - rank(b))[0];
@@ -2266,7 +2269,7 @@ function commitTextLoad(
 	tokensGenerated = 0;
 	const launcher = plan?.engine_kind ?? 'llama_server';
 	// Like the backend: vision follows the projector paired at load time.
-	const vision = launcher !== 'ssd_stream' && MODELS.find((m) => m.id === modelId)?.caps.vision === true;
+	const vision = launcher !== 'ssd_stream' && pairMockVision(MODELS).find((m) => m.id === modelId)?.caps.vision === true;
 	setEngineState({ phase: 'ready', model_id: modelId, port: 8732, ctx, launcher, vision });
 	emitLedger();
 }
@@ -3484,7 +3487,7 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
 			// Browser harness: no Explorer to open.
 			return undefined as T;
 		case 'list_local_models':
-			return MODELS as T;
+			return pairMockVision(MODELS) as T;
 		case 'delete_local_model': {
 			const index = MODELS.findIndex((m) => m.id === a['id']);
 			if (index >= 0) MODELS.splice(index, 1);
