@@ -235,11 +235,7 @@ def _load_qwen_gguf(model: str, companion_arch: str):
         GGUFQuantizationConfig,
         QwenImageTransformer2DModel,
     )
-    from transformers import (
-        Qwen2_5_VLConfig,
-        Qwen2_5_VLForConditionalGeneration,
-        Qwen2Tokenizer,
-    )
+    from transformers import Qwen2Tokenizer
 
     gguf_path = Path(model)
     if not gguf_path.exists():
@@ -273,20 +269,7 @@ def _load_qwen_gguf(model: str, companion_arch: str):
         torch_dtype=dtype,
         local_files_only=True,
     )
-    # Strip the redundant 4.53 `text_config` block so 4.51.3 can build the
-    # model (see _strip_redundant_text_config for the full rationale).
-    te_cfg = _strip_redundant_text_config(
-        Qwen2_5_VLConfig.from_pretrained(
-            str(comp), subfolder="text_encoder", local_files_only=True
-        )
-    )
-    text_encoder = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-        str(comp),
-        subfolder="text_encoder",
-        config=te_cfg,
-        torch_dtype=dtype,
-        local_files_only=True,
-    )
+    text_encoder = _qwen_text_encoder(str(comp), dtype)
     tokenizer = Qwen2Tokenizer.from_pretrained(
         str(comp), subfolder="tokenizer", local_files_only=True
     )
@@ -319,6 +302,37 @@ def _load_qwen_gguf(model: str, companion_arch: str):
     return pipe
 
 
+def _single_checkpoint(path: Path) -> Path:
+    """A downloaded single-checkpoint repo arrives as its folder (no
+    `model_index.json`, one root `.safetensors`); load that file. Diffusers
+    folders and plain files come back unchanged."""
+    if not path.is_dir() or (path / "model_index.json").exists():
+        return path
+    roots = sorted(path.glob("*.safetensors"))
+    return roots[0] if len(roots) == 1 else path
+
+
+def _min_img2img_strength(steps: int, strength: float) -> float:
+    """`strength` raised just enough that `int(steps * strength) >= 1`."""
+    if int(steps * strength) >= 1:
+        return strength
+    return min(1.0, 1.0 / steps + 1e-6)
+
+
+def _qwen_text_encoder(root: str, dtype):
+    """The Qwen2.5-VL text encoder under `root/text_encoder`, with the 4.53
+    `text_config` block stripped so transformers 4.51.3 can build it (see
+    _strip_redundant_text_config)."""
+    from transformers import Qwen2_5_VLConfig, Qwen2_5_VLForConditionalGeneration
+
+    cfg = _strip_redundant_text_config(
+        Qwen2_5_VLConfig.from_pretrained(root, subfolder="text_encoder", local_files_only=True)
+    )
+    return Qwen2_5_VLForConditionalGeneration.from_pretrained(
+        root, subfolder="text_encoder", config=cfg, torch_dtype=dtype, local_files_only=True
+    )
+
+
 def _diffusers_dir_class(path: Path) -> str | None:
     """The pipeline class a diffusers-layout folder declares."""
     try:
@@ -343,7 +357,7 @@ def _load(model: str, arch: str, offload: bool, gguf: bool = False, companion_ar
         _remember(key, pipe, offload=_runtime.cuda_available())
         return pipe
 
-    path = Path(model)
+    path = _single_checkpoint(Path(model))
     if not path.exists():
         raise FileNotFoundError(f"model path does not exist: {model}")
     dtype = torch.float16 if _runtime.cuda_available() else torch.float32
@@ -352,7 +366,11 @@ def _load(model: str, arch: str, offload: bool, gguf: bool = False, companion_ar
         kwargs: dict = dict(torch_dtype=dtype, local_files_only=True)
         if _runtime.has_fp16_variant(path):
             kwargs["variant"] = "fp16"
-        if _diffusers_dir_class(path) in _EDIT_PIPELINES:
+        dir_class = _diffusers_dir_class(path) or ""
+        if dir_class.startswith("QwenImage"):
+            kwargs["torch_dtype"] = torch.bfloat16 if _runtime.cuda_available() else dtype
+            kwargs["text_encoder"] = _qwen_text_encoder(str(path), kwargs["torch_dtype"])
+        if dir_class in _EDIT_PIPELINES:
             # Edit models (Kontext, Qwen-Image-Edit) aren't text-to-image
             # pipelines, so the auto-pipeline mapping refuses them; load the
             # class their model_index.json names.
@@ -493,7 +511,11 @@ def run(params: dict, ctx) -> tuple[list[str], dict]:
         init = init.resize((width, height), Image.LANCZOS)
 
     seed = _runtime.resolve_seed(p["seed"])
-    # img2img skips the first (1 - strength) of the schedule.
+    if mode == "img2img":
+        # img2img runs only the last `steps * strength` steps, truncated; below
+        # one step the pipeline refuses the job (e.g. 12 steps at 0.05), so
+        # raise strength to the smallest value that still runs one step.
+        p["strength"] = _min_img2img_strength(p["steps"], p["strength"])
     total = max(1, int(p["steps"] * p["strength"])) if mode == "img2img" else p["steps"]
 
     def on_step(pipeline, step, timestep, callback_kwargs):

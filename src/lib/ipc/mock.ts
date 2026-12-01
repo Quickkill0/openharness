@@ -2979,6 +2979,12 @@ function mockResolve(q: RunnabilityQuery): Runnability {
 			return { runnable: true, runtime: 'llama-cpp', pipeline: null, available: true, reason: 'Runs on llama.cpp',
 			};
 		}
+		// Mirrors store.rs is_qwen_image_repo / QWEN_IMAGE_GGUF_REASON.
+		if (['text-to-image', 'image-to-image'].includes(task) && repo.replace(/[^a-z0-9]/g, '').includes('qwenimage')) {
+			return { runnable: false, runtime: null, pipeline: 'text_to_image', available: false,
+				reason: "Runs in Studio once its companion pack (VAE, text encoder and tokenizer) is installed next to it; the Store doesn't download that pack yet",
+			};
+		}
 		return { runnable: false, runtime: null, pipeline: null, available: false, reason: `GGUF ${task} models aren't supported by the local runtime`,
 		};
 	}

@@ -984,6 +984,29 @@ class ImageEditTests(unittest.TestCase):
         p = self.t2i.parse_params({"model": "k.safetensors", "prompt": "p", "arch": "flux_kontext"})
         self.assertEqual(p["arch"], "flux_kontext")
 
+    def test_min_img2img_strength_keeps_one_step(self):
+        f = self.t2i._min_img2img_strength
+        self.assertEqual(f(30, 0.6), 0.6)
+        for steps in (4, 8, 12, 30):
+            self.assertGreaterEqual(int(steps * f(steps, 0.05)), 1)
+        self.assertLessEqual(f(1, 0.05), 1.0)
+
+    def test_single_checkpoint_repo_folder_resolves_to_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            ckpt = repo / "flux1-kontext-dev.safetensors"
+            ckpt.write_bytes(b"")
+            self.assertEqual(self.t2i._single_checkpoint(repo), ckpt)
+            # A plain file passes through.
+            self.assertEqual(self.t2i._single_checkpoint(ckpt), ckpt)
+            # Two root checkpoints: ambiguous, keep the folder.
+            (repo / "other.safetensors").write_bytes(b"")
+            self.assertEqual(self.t2i._single_checkpoint(repo), repo)
+            # A diffusers folder stays a folder.
+            (repo / "other.safetensors").unlink()
+            (repo / "model_index.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(self.t2i._single_checkpoint(repo), repo)
+
     def test_fit_size_keeps_aspect_on_multiples_of_16(self):
         w, h = self.t2i._fit_size(1920, 1080, 1024 * 1024)
         self.assertEqual((w % 16, h % 16), (0, 0))

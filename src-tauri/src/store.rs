@@ -128,6 +128,18 @@ fn is_qwen_tts_repo(q: &RunnabilityQuery) -> bool {
     collapsed.contains("qwen3tts") || collapsed.contains("qwentts")
 }
 
+/// Qwen-Image / Qwen-Image-Edit GGUF quants: Studio runs them, but only with
+/// the companion pack (VAE, text encoder, tokenizer) installed next to the
+/// GGUF, which the Store doesn't fetch yet.
+fn is_qwen_image_repo(q: &RunnabilityQuery) -> bool {
+    let repo = q.repo_id.as_deref().unwrap_or("").to_ascii_lowercase();
+    let collapsed: String = repo.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    collapsed.contains("qwenimage")
+}
+
+pub const QWEN_IMAGE_GGUF_REASON: &str = "Runs in Studio once its companion pack \
+(VAE, text encoder and tokenizer) is installed next to it; the Store doesn't download that pack yet";
+
 /// HF task → candidate worker pipeline.
 fn pipeline_for_task(task: &str) -> Option<&'static str> {
     match task {
@@ -181,6 +193,13 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                 pipeline: None,
                 available: true,
                 reason: "Runs on llama.cpp (embeddings)".into(),
+            },
+            "text-to-image" | "image-to-image" if is_qwen_image_repo(q) => Runnability {
+                runnable: false,
+                runtime: None,
+                pipeline: Some("text_to_image".into()),
+                available: false,
+                reason: QWEN_IMAGE_GGUF_REASON.into(),
             },
             other => Runnability {
                 runnable: false,
@@ -575,6 +594,23 @@ mod tests {
         );
         assert!(r.runnable);
         assert_eq!(r.runtime, Some(Runtime::LlamaCpp));
+    }
+
+    #[test]
+    fn qwen_image_edit_gguf_names_the_companion_pack() {
+        let r = resolve(
+            &q("unsloth/Qwen-Image-Edit-2511-GGUF", Some("image-to-image"), Some("gguf"), &[], None),
+            &static_pipelines(),
+        );
+        assert!(!r.runnable);
+        assert_eq!(r.pipeline.as_deref(), Some("text_to_image"));
+        assert_eq!(r.reason, QWEN_IMAGE_GGUF_REASON);
+        // Other diffusion GGUFs keep the generic refusal.
+        let other = resolve(
+            &q("city96/FLUX.1-dev-gguf", Some("text-to-image"), Some("gguf"), &[], None),
+            &static_pipelines(),
+        );
+        assert!(other.reason.contains("aren't supported"));
     }
 
     #[test]
