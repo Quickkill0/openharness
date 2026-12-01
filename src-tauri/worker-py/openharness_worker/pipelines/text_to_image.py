@@ -438,6 +438,11 @@ def _pipeline_for(pipe, has_image: bool):
             raise ValueError("This edit model needs a starting image to edit")
         # Kontext without an image is plain text-to-image.
         chosen, mode = pipe, ("edit" if has_image else "txt2img")
+    elif name in _IMG2IMG.values():
+        # A folder that declares the img2img class itself (SDXL Refiner).
+        if not has_image:
+            raise ValueError("This model needs a starting image to edit")
+        chosen, mode = pipe, "img2img"
     elif not has_image:
         chosen, mode = pipe, "txt2img"
     else:

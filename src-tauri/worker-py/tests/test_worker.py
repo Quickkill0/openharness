@@ -1120,6 +1120,19 @@ class ImageEditTests(unittest.TestCase):
         self.assertIs(again, chosen)
         self.assertEqual(len(made), 1)
 
+    def test_pipeline_for_runs_declared_img2img_class_directly(self):
+        # SDXL Refiner's model_index.json declares the img2img class itself.
+        base_cls, made = self._fake_diffusers()
+        t2i = self.t2i
+        Refiner = type("StableDiffusionXLImg2ImgPipeline", (base_cls,), {})
+        pipe = Refiner()
+        t2i._remember(("k",), pipe, offload=False)
+
+        self.assertEqual(t2i._pipeline_for(pipe, True), (pipe, "img2img"))
+        self.assertEqual(made, [])
+        with self.assertRaisesRegex(ValueError, "needs a starting image"):
+            t2i._pipeline_for(pipe, False)
+
     def test_pipeline_for_reinstalls_offload_hooks_on_switch(self):
         base_cls, _ = self._fake_diffusers()
         t2i = self.t2i
