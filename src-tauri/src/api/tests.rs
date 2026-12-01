@@ -803,6 +803,35 @@ async fn running_listener_switches_both_bind_directions_on_same_port_and_rolls_b
     rig.stop().await;
 }
 
+// Issue #1: the app spawns llama-server, the worker and tts-server while the API
+// listens. Such a child must not inherit the listener and keep the port bound
+// after Stop, or Stop → Start on the same port fails while the child lives.
+#[tokio::test]
+async fn stopped_listener_port_is_free_while_a_child_spawned_during_serving_lives() {
+    let rig = Rig::new(true, false, BindAddress::HomeNetwork).await;
+    let port = rig.api.status().await.unwrap().settings.port;
+    let mut command = if cfg!(windows) {
+        let mut ping = std::process::Command::new("ping");
+        ping.args(["-n", "30", "127.0.0.1"]);
+        ping
+    } else {
+        let mut sleep = std::process::Command::new("sleep");
+        sleep.arg("30");
+        sleep
+    };
+    let mut child = command
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    rig.api.set_enabled(false).await.unwrap();
+    let rebound = std::net::TcpListener::bind((BindAddress::HomeNetwork.ip(), port));
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(rebound.expect("a child process kept the stopped API port bound"));
+    rig.api.set_enabled(true).await.unwrap();
+    rig.stop().await;
+}
+
 async fn eventually(label: &str, mut condition: impl FnMut() -> bool) {
     for _ in 0..10_000 {
         if condition() {
