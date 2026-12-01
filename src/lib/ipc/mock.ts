@@ -2980,7 +2980,8 @@ function mockResolve(q: RunnabilityQuery): Runnability {
 			};
 		}
 		// Mirrors store.rs is_qwen_image_repo / QWEN_IMAGE_GGUF_REASON.
-		if (['text-to-image', 'image-to-image'].includes(task) && repo.replace(/[^a-z0-9]/g, '').includes('qwenimage')) {
+		const qwenVersion = /qwenimage(\d*)/.exec(repo.replace(/[^a-z0-9]/g, ''))?.[1];
+		if (['text-to-image', 'image-to-image'].includes(task) && qwenVersion !== undefined && (qwenVersion.length === 0 || qwenVersion.length >= 4)) {
 			return { runnable: false, runtime: null, pipeline: 'text_to_image', available: false,
 				reason: "Runs in Studio once its companion pack (VAE, text encoder and tokenizer) is installed next to it; the Store doesn't download that pack yet",
 			};

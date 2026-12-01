@@ -312,9 +312,22 @@ def _single_checkpoint(path: Path) -> Path:
     return roots[0] if len(roots) == 1 else path
 
 
-def _min_img2img_strength(steps: int, strength: float) -> float:
-    """`strength` raised just enough that `int(steps * strength) >= 1`."""
-    if int(steps * strength) >= 1:
+# img2img pipelines that keep `steps - int(steps - steps * strength)` steps
+# (effectively rounding up); the SD family keeps `int(steps * strength)`.
+_IMG2IMG_ROUNDS_UP = ("FluxImg2ImgPipeline", "QwenImageImg2ImgPipeline")
+
+
+def _img2img_steps(pipe_cls: str, steps: int, strength: float) -> int:
+    """How many denoising steps the pinned diffusers img2img pipeline runs."""
+    if pipe_cls in _IMG2IMG_ROUNDS_UP:
+        return steps - int(max(steps - steps * strength, 0))
+    return min(int(steps * strength), steps)
+
+
+def _min_img2img_strength(pipe_cls: str, steps: int, strength: float) -> float:
+    """`strength` raised just enough that the pipeline runs one step; below
+    that it refuses the job (e.g. SDXL at 12 steps and 0.05)."""
+    if _img2img_steps(pipe_cls, steps, strength) >= 1:
         return strength
     return min(1.0, 1.0 / steps + 1e-6)
 
@@ -511,12 +524,13 @@ def run(params: dict, ctx) -> tuple[list[str], dict]:
         init = init.resize((width, height), Image.LANCZOS)
 
     seed = _runtime.resolve_seed(p["seed"])
+    total = p["steps"]
     if mode == "img2img":
-        # img2img runs only the last `steps * strength` steps, truncated; below
-        # one step the pipeline refuses the job (e.g. 12 steps at 0.05), so
-        # raise strength to the smallest value that still runs one step.
-        p["strength"] = _min_img2img_strength(p["steps"], p["strength"])
-    total = max(1, int(p["steps"] * p["strength"])) if mode == "img2img" else p["steps"]
+        # img2img runs only the tail of the schedule; raise strength if the
+        # pipeline would otherwise run zero steps and refuse the job.
+        cls = type(pipe).__name__
+        p["strength"] = _min_img2img_strength(cls, p["steps"], p["strength"])
+        total = max(1, _img2img_steps(cls, p["steps"], p["strength"]))
 
     def on_step(pipeline, step, timestep, callback_kwargs):
         ctx.check_cancelled()

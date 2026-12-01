@@ -131,10 +131,21 @@ fn is_qwen_tts_repo(q: &RunnabilityQuery) -> bool {
 /// Qwen-Image / Qwen-Image-Edit GGUF quants: Studio runs them, but only with
 /// the companion pack (VAE, text encoder, tokenizer) installed next to the
 /// GGUF, which the Store doesn't fetch yet.
+///
+/// Only the original architecture: plain names, `-Edit`, and date-stamped
+/// refreshes (`-2512`, `-Edit-2511`). A short version right after the name
+/// (`Qwen-Image-2.1`) is a newer architecture the worker can't load.
 fn is_qwen_image_repo(q: &RunnabilityQuery) -> bool {
     let repo = q.repo_id.as_deref().unwrap_or("").to_ascii_lowercase();
     let collapsed: String = repo.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    collapsed.contains("qwenimage")
+    let Some(at) = collapsed.find("qwenimage") else {
+        return false;
+    };
+    let version = collapsed[at + "qwenimage".len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    version == 0 || version >= 4
 }
 
 pub const QWEN_IMAGE_GGUF_REASON: &str = "Runs in Studio once its companion pack \
@@ -605,6 +616,17 @@ mod tests {
         assert!(!r.runnable);
         assert_eq!(r.pipeline.as_deref(), Some("text_to_image"));
         assert_eq!(r.reason, QWEN_IMAGE_GGUF_REASON);
+        let dated = resolve(
+            &q("unsloth/Qwen-Image-2512-GGUF", Some("text-to-image"), Some("gguf"), &[], None),
+            &static_pipelines(),
+        );
+        assert_eq!(dated.reason, QWEN_IMAGE_GGUF_REASON);
+        // A newer architecture (2.1) needs a different pack: no promise.
+        let newer = resolve(
+            &q("unsloth/Qwen-Image-2.1-GGUF", Some("text-to-image"), Some("gguf"), &[], None),
+            &static_pipelines(),
+        );
+        assert!(newer.reason.contains("aren't supported"));
         // Other diffusion GGUFs keep the generic refusal.
         let other = resolve(
             &q("city96/FLUX.1-dev-gguf", Some("text-to-image"), Some("gguf"), &[], None),

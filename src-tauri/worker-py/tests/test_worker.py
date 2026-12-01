@@ -985,11 +985,18 @@ class ImageEditTests(unittest.TestCase):
         self.assertEqual(p["arch"], "flux_kontext")
 
     def test_min_img2img_strength_keeps_one_step(self):
-        f = self.t2i._min_img2img_strength
-        self.assertEqual(f(30, 0.6), 0.6)
+        t2i = self.t2i
+        f, n = t2i._min_img2img_strength, t2i._img2img_steps
+        sdxl, flux = "StableDiffusionXLImg2ImgPipeline", "FluxImg2ImgPipeline"
+        self.assertEqual(f(sdxl, 30, 0.6), 0.6)
         for steps in (4, 8, 12, 30):
-            self.assertGreaterEqual(int(steps * f(steps, 0.05)), 1)
-        self.assertLessEqual(f(1, 0.05), 1.0)
+            self.assertGreaterEqual(n(sdxl, steps, f(sdxl, steps, 0.05)), 1)
+        self.assertLessEqual(f(sdxl, 1, 0.05), 1.0)
+        # FLUX/Qwen round up: 12 steps at 0.05 already runs one step, so the
+        # strength stays and progress counts that one step.
+        self.assertEqual(n(flux, 12, 0.05), 1)
+        self.assertEqual(f(flux, 12, 0.05), 0.05)
+        self.assertEqual(n("QwenImageImg2ImgPipeline", 30, 0.6), 18)
 
     def test_single_checkpoint_repo_folder_resolves_to_file(self):
         with tempfile.TemporaryDirectory() as d:

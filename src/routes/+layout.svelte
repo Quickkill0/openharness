@@ -62,7 +62,24 @@
 			// non-fatal — migration notice is cosmetic
 		}
 	});
+
+	// Native drag-and-drop is off (tauri.conf.json) so drop zones get HTML
+	// events; without this, a file dropped anywhere else would make the
+	// webview open it in place of the app. Zones call preventDefault first.
+	function hasFiles(e: DragEvent) {
+		return e.dataTransfer?.types.includes('Files') ?? false;
+	}
+	function onWindowDragOver(e: DragEvent) {
+		if (!hasFiles(e) || e.defaultPrevented) return;
+		e.preventDefault();
+		if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+	}
+	function onWindowDrop(e: DragEvent) {
+		if (hasFiles(e)) e.preventDefault();
+	}
 </script>
+
+<svelte:window ondragover={onWindowDragOver} ondrop={onWindowDrop} />
 
 <!--
 	Workbench shell: 72px rail | page, with the 60px dock spanning the full
