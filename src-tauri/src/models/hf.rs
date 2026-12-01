@@ -87,6 +87,9 @@ pub struct HfSearchResponse {
 // ---------------------------------------------------------------------------
 
 /// Partial shape of the HF `/api/models` list entry.
+///
+/// HF mixes key styles: most keys are camelCase, but `pipeline_tag` and
+/// `library_name` arrive in snake_case, so they need explicit renames.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawModelEntry {
@@ -95,7 +98,9 @@ struct RawModelEntry {
     #[serde(rename = "modelId")]
     model_id: Option<String>,
     author: Option<String>,
+    #[serde(rename = "pipeline_tag")]
     pipeline_tag: Option<String>,
+    #[serde(rename = "library_name")]
     library_name: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
@@ -131,7 +136,8 @@ impl RawModelEntry {
     }
 }
 
-/// Partial shape for the `/api/models/{id}` single-model response.
+/// Partial shape for the `/api/models/{id}` single-model response. Same
+/// mixed key styles as [`RawModelEntry`].
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawModelDetail {
@@ -140,7 +146,9 @@ struct RawModelDetail {
     #[serde(rename = "modelId")]
     model_id: Option<String>,
     author: Option<String>,
+    #[serde(rename = "pipeline_tag")]
     pipeline_tag: Option<String>,
+    #[serde(rename = "library_name")]
     library_name: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
@@ -545,4 +553,34 @@ async fn fetch_readme(
     let full = String::from_utf8_lossy(&bytes).into_owned();
     let text = truncate_utf8_safe(&full, README_MAX_BYTES).to_string();
     Ok(Some(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RawModelDetail, RawModelEntry};
+
+    // Trimmed from a real `/api/models?full=true` response: HF sends
+    // `pipeline_tag` / `library_name` in snake_case next to camelCase keys.
+    const ENTRY: &str = r#"{"id":"stabilityai/sdxl-turbo","author":"stabilityai",
+        "gated":false,"lastModified":"2024-07-10T11:33:43.000Z","likes":2676,
+        "trendingScore":1,"private":false,"downloads":476677,
+        "tags":["diffusers","text-to-image"],"pipeline_tag":"text-to-image",
+        "library_name":"diffusers","createdAt":"2023-11-27T15:19:11.000Z",
+        "modelId":"stabilityai/sdxl-turbo"}"#;
+
+    #[test]
+    fn list_entry_reads_snake_case_task_and_library() {
+        let e: RawModelEntry = serde_json::from_str(ENTRY).unwrap();
+        assert_eq!(e.pipeline_tag.as_deref(), Some("text-to-image"));
+        assert_eq!(e.library_name.as_deref(), Some("diffusers"));
+        assert_eq!(e.trending_score, Some(1.0));
+        assert_eq!(e.last_modified.as_deref(), Some("2024-07-10T11:33:43.000Z"));
+    }
+
+    #[test]
+    fn detail_reads_snake_case_task_and_library() {
+        let d: RawModelDetail = serde_json::from_str(ENTRY).unwrap();
+        assert_eq!(d.pipeline_tag.as_deref(), Some("text-to-image"));
+        assert_eq!(d.library_name.as_deref(), Some("diffusers"));
+    }
 }
