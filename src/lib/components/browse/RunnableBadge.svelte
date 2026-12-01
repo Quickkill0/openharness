@@ -32,9 +32,11 @@
 	const label = $derived.by(() => {
 		if (!verdict) return '';
 		if (!verdict.runnable) return detailed ? "Won't run on this PC" : "Won't run here";
-		const rt = verdict.runtime === 'llama-cpp' ? 'llama.cpp' : 'Worker';
+		const rt =
+			verdict.runtime === 'llama-cpp' ? 'llama.cpp' : verdict.runtime === 'worker' ? 'Worker' : null;
 		if (!detailed) return verdict.available ? 'Runs on this PC' : 'Needs setup';
-		const via = verdict.pipeline ? `${rt} · ${verdict.pipeline}` : rt;
+		const via = rt && verdict.pipeline ? `${rt} · ${verdict.pipeline}` : rt;
+		if (!via) return verdict.available ? 'Runs on this PC' : 'Needs setup';
 		return verdict.available ? `Runs on this PC — ${via}` : `Needs setup — ${via}`;
 	});
 </script>

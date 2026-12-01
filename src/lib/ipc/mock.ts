@@ -3141,10 +3141,27 @@ function mockResolve(q: RunnabilityQuery): Runnability {
 		hint = 'safetensors';
 	}
 
+	// Mirrors store.rs is_adapter_repo / ADAPTER_REASON (a Diffusers pipeline
+	// layout is a complete model whatever its tags say).
+	if (q.layout !== 'diffusers-dir' && tags.some((t) => t === 'lora' || t.startsWith('base_model:adapter:'))) {
+		return { runnable: false, runtime: null, pipeline: null, available: false,
+			reason: "This is an adapter (LoRA) that changes a base model; OpenHarness can't load adapters, only complete models",
+		};
+	}
+
 	if (hint === 'gguf') {
-		if (['text-generation', '', 'feature-extraction', 'sentence-similarity'].includes(task)) {
+		if (task === 'image-text-to-text' && q.has_projector === false) {
+			return { runnable: true, runtime: 'llama-cpp', pipeline: null, available: true,
+				reason: "Runs on llama.cpp as a text model: this repo has no vision projector, so it can't read images",
+			};
+		}
+		if (['text-generation', '', 'feature-extraction', 'sentence-similarity', 'image-text-to-text'].includes(task)) {
 			return { runnable: true, runtime: 'llama-cpp', pipeline: null, available: true, reason: 'Runs on llama.cpp',
 			};
+		}
+		// Mirrors store.rs: Qwen3-TTS talker GGUFs run on the qwentts.cpp sidecar.
+		if (task === 'text-to-speech' && /qwen3?tts/.test(repo.replace(/[^a-z0-9]/g, ''))) {
+			return { runnable: true, runtime: null, pipeline: null, available: true, reason: 'Runs on the Qwen3-TTS engine' };
 		}
 		// Mirrors store.rs is_qwen_image_repo / QWEN_IMAGE_GGUF_REASON.
 		const qwenVersion = /qwenimage(\d*)/.exec(repo.replace(/[^a-z0-9]/g, ''))?.[1];

@@ -15,6 +15,7 @@
 	import Spinner from '$lib/components/ui/Spinner.svelte';
 	import FileTree from './FileTree.svelte';
 	import { isRepoInstallComplete } from './installed';
+	import { isProjectorGguf } from './repo-files';
 	import RunnableBadge from './RunnableBadge.svelte';
 	import { taskLabel } from './task-meta';
 	import FitBadge from '$lib/components/engine/FitBadge.svelte';
@@ -247,6 +248,13 @@
 
 	let sharpVerdict = $state<Runnability | null>(null);
 
+	/** GGUF repos only: whether it ships the projector the downloader would queue. */
+	const hasProjector = $derived(
+		details?.layout.kind === 'gguf' ? details.siblings.some((f) => isProjectorGguf(f.path)) : undefined,
+	);
+	/** A vision chat GGUF repo with no projector runs as a text model only. */
+	const textOnlyVision = $derived(model?.pipeline_tag === 'image-text-to-text' && hasProjector === false);
+
 	$effect(() => {
 		if (!details || !model) {
 			sharpVerdict = null;
@@ -260,6 +268,7 @@
 				library: card.library_name,
 				tags: card.tags,
 				layout: details.layout.kind,
+				has_projector: hasProjector,
 			},
 		])
 			.then((v) => (sharpVerdict = v[0] ?? null))
@@ -320,7 +329,10 @@
 				revision: 'main',
 				files: repoSubset,
 				format: repoFormat,
-				task: details.card.pipeline_tag ?? null,
+				// Installed folders route to Studio by task alone, so a repo the
+				// Store says won't run (an adapter, a Transformers Whisper) is
+				// saved without one rather than landing in a Studio picker.
+				task: verdict && !verdict.runnable ? null : (details.card.pipeline_tag ?? null),
 			});
 			// Member jobs are created backend-side — refresh the store so the
 			// drawer shows the whole group immediately.
@@ -352,7 +364,9 @@
 				</h2>
 				<div class="wb-ins-badges">
 					<RunnableBadge {verdict} />
-					{#if model.pipeline_tag}
+					{#if textOnlyVision}
+						<span class="wb-badge warn">Text only — no vision projector</span>
+					{:else if model.pipeline_tag}
 						<span class="wb-badge">{taskLabel(model.pipeline_tag) ?? model.pipeline_tag}</span>
 					{/if}
 					{#if model.library_name}

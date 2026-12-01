@@ -195,6 +195,8 @@ export interface RunnabilityQuery {
 	library?: string;
 	tags?: string[];
 	layout?: LayoutKind;
+	/** Detail pages only: the repo ships an mmproj vision projector. */
+	has_projector?: boolean;
 }
 
 /** One curated pick — mirrors store::CuratedPick. */
