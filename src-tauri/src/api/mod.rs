@@ -122,6 +122,15 @@ impl Listener {
         }
     }
 }
+/// Bind through std, not tokio: on Windows mio creates sockets inheritable, so
+/// every child spawned while serving (llama-server, worker, tts-server) would
+/// keep the port bound, and accepting, after Stop. std sockets are
+/// non-inheritable on every platform, with the same reuse and backlog rules.
+fn bind_listener(bind: BindAddress, port: u16) -> std::io::Result<TcpListener> {
+    let listener = std::net::TcpListener::bind((bind.ip(), port))?;
+    listener.set_nonblocking(true)?;
+    TcpListener::from_std(listener)
+}
 impl Drop for Listener {
     fn drop(&mut self) {
         self.cancel.cancel();
@@ -309,7 +318,7 @@ impl Actor {
             self.stop_listener().await;
         }
         let prepared = if rebind {
-            match TcpListener::bind((settings.bind.ip(), settings.port)).await {
+            match bind_listener(settings.bind, settings.port) {
                 Ok(listener) => Some(listener),
                 Err(error) => {
                     if overlapping {
@@ -365,7 +374,7 @@ impl Actor {
         }
     }
     async fn restore_listener(&mut self) -> Result<(), ApiError> {
-        match TcpListener::bind((self.settings.bind.ip(), self.settings.port)).await {
+        match bind_listener(self.settings.bind, self.settings.port) {
             Ok(listener) => {
                 self.serve(listener);
                 Ok(())
