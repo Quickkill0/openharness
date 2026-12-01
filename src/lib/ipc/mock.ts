@@ -3141,8 +3141,9 @@ function mockResolve(q: RunnabilityQuery): Runnability {
 		hint = 'safetensors';
 	}
 
-	// Mirrors store.rs is_adapter_repo / ADAPTER_REASON.
-	if (tags.some((t) => t === 'lora' || t.startsWith('base_model:adapter:'))) {
+	// Mirrors store.rs is_adapter_repo / ADAPTER_REASON (a Diffusers pipeline
+	// layout is a complete model whatever its tags say).
+	if (q.layout !== 'diffusers-dir' && tags.some((t) => t === 'lora' || t.startsWith('base_model:adapter:'))) {
 		return { runnable: false, runtime: null, pipeline: null, available: false,
 			reason: "This is an adapter (LoRA) that changes a base model; OpenHarness can't load adapters, only complete models",
 		};

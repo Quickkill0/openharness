@@ -188,7 +188,13 @@ pub fn static_pipelines() -> Vec<PipelineCapability> {
 
 /// LoRA / PEFT adapter repos: weights that patch a base model, not a model on
 /// their own. HF marks them with a `lora` tag or a `base_model:adapter:` tag.
+/// A repo whose file list classifies as a Diffusers pipeline (it has a
+/// `model_index.json`) is a complete model even with those tags, since adapter
+/// repos don't ship one; the layout is only known on detail pages.
 fn is_adapter_repo(q: &RunnabilityQuery) -> bool {
+    if matches!(q.layout, Some(LayoutKind::DiffusersDir)) {
+        return false;
+    }
     q.tags.iter().any(|t| {
         let t = t.to_ascii_lowercase();
         t == "lora" || t.starts_with("base_model:adapter:")
@@ -755,6 +761,32 @@ mod tests {
             &static_pipelines(),
         );
         assert!(r.runnable);
+        // A full Diffusers pipeline tagged `lora` (a stray root LoRA file the
+        // download subset skips) is still a complete model.
+        let r = resolve(
+            &q(
+                "someone/sdxl-finetune",
+                Some("text-to-image"),
+                Some("diffusers"),
+                &["diffusers", "lora", "base_model:adapter:stabilityai/sdxl-base-1.0"],
+                Some(LayoutKind::DiffusersDir),
+            ),
+            &static_pipelines(),
+        );
+        assert!(r.runnable);
+        assert_eq!(r.pipeline.as_deref(), Some("text_to_image"));
+        // The same tags on a list row (no file list) stay download-only.
+        let r = resolve(
+            &q(
+                "someone/sdxl-finetune",
+                Some("text-to-image"),
+                Some("diffusers"),
+                &["diffusers", "lora"],
+                None,
+            ),
+            &static_pipelines(),
+        );
+        assert!(!r.runnable);
     }
 
     #[test]
