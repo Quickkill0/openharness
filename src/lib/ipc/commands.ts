@@ -6,7 +6,7 @@
  * Theme is NOT routed through these commands. It is the exclusive responsibility
  * of `$lib/stores/theme.ts` via tauri-plugin-store (settings.json).
  */
-import { invoke } from './backend';
+import { invoke, invokeStreaming } from './backend';
 import type {
 	AppPaths,
 	Asset,
@@ -15,6 +15,7 @@ import type {
 	ContextParams,
 	ConversationSummaryDto,
 	CuratedPick,
+	DescribeEvent,
 	DownloadGroup,
 	EngineRowDto,
 	EngineStatus,
@@ -317,10 +318,30 @@ export async function deleteConversation(id: string): Promise<void> {
 	return invoke<void>('delete_conversation', { id });
 }
 
+/** `images`: asset paths from `saveImageInput`; needs a vision model loaded. */
 export async function sendMessage(
 	convId: string,
-	content: string): Promise<void> {
-	return invoke<void>('send_message', { convId, content });
+	content: string,
+	images: string[] = [],
+): Promise<void> {
+	return invoke<void>('send_message', { convId, content, images });
+}
+
+/**
+ * Describe one image with the loaded vision model. Tokens stream to
+ * `onevent`; resolves with the full text (the text so far after
+ * `cancelDescribe`).
+ */
+export async function describeImage(
+	image: string,
+	prompt: string,
+	onevent: (e: DescribeEvent) => void,
+): Promise<string> {
+	return invokeStreaming<DescribeEvent, string>('describe_image', { image, prompt }, onevent);
+}
+
+export async function cancelDescribe(): Promise<void> {
+	return invoke<void>('cancel_describe');
 }
 
 export async function cancelStream(convId: string): Promise<void> {

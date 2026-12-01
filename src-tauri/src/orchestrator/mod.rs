@@ -536,6 +536,26 @@ impl OrchestratorHandle {
 
 const MIB: u64 = 1024 * 1024;
 
+/// Working room the image encoder needs beyond its weights (its compute
+/// buffers while it encodes an image).
+const VISION_COMPUTE_BYTES: u64 = 512 * MIB;
+
+/// The projector a load passes to llama-server: only for text generation.
+fn vision_projector(
+    model: &registry::InstalledModel,
+    mode: crate::engine::sidecar::InferenceMode,
+) -> Option<PathBuf> {
+    if mode != crate::engine::sidecar::InferenceMode::Generation {
+        return None;
+    }
+    model.caps.mmproj_path.as_deref().filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
+/// Graphics memory to hold back for a projector: its file plus compute room.
+fn vision_reserve_bytes(path: &Path) -> u64 {
+    std::fs::metadata(path).map_or(0, |m| m.len() + VISION_COMPUTE_BYTES)
+}
+
 /// Cached footprint of the loaded text model.
 #[derive(Debug, Clone)]
 struct TextResident {
@@ -813,10 +833,12 @@ impl Actor {
         let meta = gguf::parse_header(&path).ok();
         let inference_mode = crate::engine::sidecar::InferenceMode::from_workflows(&model.caps.workflows);
         inference_mode.validate_pooling(meta.as_ref())?;
+        let mmproj = vision_projector(&model, inference_mode);
+        let vision_mb = mmproj.as_deref().map_or(0, vision_reserve_bytes).div_ceil(MIB);
 
         if req.ngl.is_none() {
             if let Some(outcome) = self
-                .load_text_planned(&req, &model.display_name, &path, inference_mode)
+                .load_text_planned(&req, &model.display_name, &path, inference_mode, mmproj.clone())
                 .await?
             {
                 return Ok(outcome);
@@ -839,7 +861,8 @@ impl Actor {
                 // Same-slot swap: the current text model's footprint is
                 // reclaimed by the load itself.
                 let text_reclaim = self.refreshed_text_est().await.map_or(0, |t| t.est_mb);
-                let free = m.vram_free_mb + text_reclaim;
+                // The projector's share comes off the top, like the planner's.
+                let free = (m.vram_free_mb + text_reclaim).saturating_sub(vision_mb);
                 let pipeline_reclaim: u64 =
                     self.pipelines.values().map(|p| p.actual_mb.unwrap_or(p.est_mb)).sum();
                 let tts_reclaim = self.refreshed_tts_est().await.map_or(0, |(_, _, mb)| mb);
@@ -878,9 +901,11 @@ impl Actor {
             mlock: req.mlock.unwrap_or(false),
             // Live tok/s for the runtime stats panel.
             extra_args: vec!["--metrics".into()],
+            mmproj,
         };
 
-        let est = inputs.as_ref().map(|i| est_for_ngl(i, ngl)).unwrap_or(0);
+        let est = inputs.as_ref().map(|i| est_for_ngl(i, ngl)).unwrap_or(0)
+            + if ngl == 0 { 0 } else { vision_mb };
         let pending = TextResident { model_id: req.model_id.clone(), label: model.display_name.clone(), est_mb: est, ngl, plan: None };
         let port = self.await_text_engine(req.model_id.clone(), path, args, pending).await?;
         self.text_est = Some(TextResident {
@@ -939,9 +964,12 @@ impl Actor {
         model_id: &str,
         path: &Path,
         overrides: &PlanOverrides,
+        // Graphics memory a vision projector will take beside the weights.
+        vision_bytes: u64,
     ) -> Option<(LoadPlan, u64)> {
         let acc = self.accounting_for(path).await?;
-        let (budget, free_mb) = self.text_budget().await;
+        let (mut budget, free_mb) = self.text_budget().await;
+        budget.free_bytes = budget.free_bytes.saturating_sub(vision_bytes);
         let metrics = self.gpu.latest_metrics().await;
         let ssd = self.planner.ssd_measurements().await;
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(crate::config::models_dir);
@@ -985,7 +1013,9 @@ impl Actor {
             .await?
             .ok_or_else(|| AppError::ModelNotFound(model_id.to_string()))?;
         let path = PathBuf::from(&model.primary_file_path);
-        self.plan_for(model_id, &path, &overrides).await.map(|(p, _)| p).ok_or_else(|| {
+        let mode = crate::engine::sidecar::InferenceMode::from_workflows(&model.caps.workflows);
+        let vision = vision_projector(&model, mode).as_deref().map_or(0, vision_reserve_bytes);
+        self.plan_for(model_id, &path, &overrides, vision).await.map(|(p, _)| p).ok_or_else(|| {
             AppError::Other(format!(
                 "Can't plan '{}': its GGUF tensor table couldn't be read.",
                 model.display_name
@@ -1014,18 +1044,20 @@ impl Actor {
         label: &str,
         path: &Path,
         inference_mode: crate::engine::sidecar::InferenceMode,
+        mmproj: Option<PathBuf>,
     ) -> Result<Option<LoadOutcome>, AppError> {
+        let vision = mmproj.as_deref().map_or(0, vision_reserve_bytes);
         // Re-resolve the choices against live memory and binary capabilities.
         // A plan sent by the UI is a preview, not a memory reservation.
         let (plan, free_mb) = match &req.plan {
             // Recompute from choices, not a client-supplied envelope. This also
             // upgrades an old llama paging plan to native admission and refreshes
             // host RAM, which can change while the context slider is open.
-            Some(p) => match self.plan_for(&req.model_id, path, &p.overrides).await {
+            Some(p) => match self.plan_for(&req.model_id, path, &p.overrides, vision).await {
                 Some(x) => x,
                 None => return Ok(None),
             },
-            None => match self.plan_for(&req.model_id, path, &req.planner_overrides()).await {
+            None => match self.plan_for(&req.model_id, path, &req.planner_overrides(), vision).await {
                 Some(x) => x,
                 None => return Ok(None),
             },
@@ -1075,14 +1107,19 @@ impl Actor {
             mmap: true,
             mlock: false,
             extra_args: plan.extra_args(),
+            // The native engine has no image encoder; vision needs llama-server.
+            mmproj: if native { None } else { mmproj },
         };
-        let pending = TextResident { model_id: req.model_id.clone(), label: label.into(), est_mb: plan.tiers.vram_total().div_ceil(MIB), ngl: plan.gpu_layers, plan: Some(plan.clone()) };
+        // The projector sits on the card unless the whole load is on the CPU.
+        let vision_on_card = if native || plan.gpu_layers == 0 { 0 } else { vision };
+        let est_mb = (plan.tiers.vram_total() + vision_on_card).div_ceil(MIB);
+        let pending = TextResident { model_id: req.model_id.clone(), label: label.into(), est_mb, ngl: plan.gpu_layers, plan: Some(plan.clone()) };
         let port = self.await_text_engine(req.model_id.clone(), path.to_path_buf(), args, pending).await?;
 
         self.text_est = Some(TextResident {
             model_id: req.model_id.clone(),
             label: label.to_string(),
-            est_mb: plan.tiers.vram_total().div_ceil(MIB),
+            est_mb,
             ngl: plan.gpu_layers,
             plan: Some(plan.clone()),
         });

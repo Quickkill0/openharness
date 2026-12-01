@@ -496,3 +496,72 @@ describe('model-runner mock backend', () => {
 		}
 	});
 });
+
+describe('vision mock backend', () => {
+	it('pairs a chat GGUF with its same-repo projector, which is not runnable alone', async () => {
+		const models = await mockInvoke<InstalledModel[]>('list_local_models');
+		const chat = models.find((m) => m.id === 'gemma-3-4b-it-q4_k_m')!;
+		const projector = models.find((m) => m.id === 'gemma-3-4b-it-mmproj-f16')!;
+		expect(chat.caps.vision).toBe(true);
+		expect(chat.caps.mmproj_path).toBe(projector.primary_file_path);
+		expect(projector.caps.workflows).toEqual([]);
+		expect(projector.caps.reason).toContain('vision add-on');
+	});
+
+	it('refuses images for a text-only model and accepts them once a vision model is loaded', async () => {
+		vi.useFakeTimers();
+		const fresh = await emptyCard();
+		try {
+			const conversation = await fresh<ConversationSummaryDto>('create_conversation');
+			const textOnly = (await fresh<InstalledModel[]>('list_local_models')).find(
+				(m) => m.caps.runtime === 'llama-server' && m.caps.workflows.includes('chat') && !m.caps.vision,
+			)!;
+			const loadText = fresh('load_model', { modelId: textOnly.id, force: true });
+			await vi.runAllTimersAsync();
+			await loadText;
+			await expect(
+				fresh('send_message', { convId: conversation.id, content: 'What is this?', images: ['C:\\a.png'] }),
+			).rejects.toThrow("can't read images");
+			const describeText = fresh('describe_image', {
+				image: 'C:\\a.png',
+				prompt: '',
+				channel: { onmessage: () => {} },
+			});
+			await expect(describeText).rejects.toThrow("can't read images");
+
+			const loadVision = fresh('load_model', { modelId: 'gemma-3-4b-it-q4_k_m', force: true });
+			await vi.runAllTimersAsync();
+			await loadVision;
+			await fresh('send_message', {
+				convId: conversation.id,
+				content: 'What is this?',
+				images: ['C:\\a.png'],
+			});
+			await vi.runAllTimersAsync();
+			const messages = await fresh<MessageDto[]>('get_conversation', { id: conversation.id });
+			expect(messages[0].images).toEqual(['C:\\a.png']);
+			expect(messages[1].content).toContain('the image');
+			await expect(
+				fresh('send_message', { convId: conversation.id, content: 'x', images: ['1', '2', '3', '4', '5'] }),
+			).rejects.toThrow('at most 4');
+
+			const tokens: string[] = [];
+			const described = fresh<string>('describe_image', {
+				image: 'C:\\a.png',
+				prompt: 'What colour is it?',
+				channel: {
+					onmessage: (e: { type: string; delta?: string }) => {
+						if (e.type === 'token') tokens.push(e.delta!);
+					},
+				},
+			});
+			await vi.runAllTimersAsync();
+			const text = await described;
+			expect(text).toContain('What colour is it?');
+			expect(tokens.join('')).toBe(text);
+			await fresh('delete_conversation', { id: conversation.id });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});

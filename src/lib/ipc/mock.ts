@@ -14,6 +14,7 @@ import type {
 	AssetKind,
 	Bottleneck,
 	ChatEvent,
+	DescribeEvent,
 	ConversationSummaryDto,
 	CuratedPick,
 	DownloadGroup,
@@ -351,6 +352,20 @@ function resolveMockCaps(m: CapsInput): ModelCaps {
 		};
 	}
 	if (m.format === 'gguf') {
+		if (
+			isMockProjector({
+				format: m.format,
+				architecture: m.architecture,
+				primary_rel_path: null,
+				display_name: m.display_name,
+			})
+		) {
+			return {
+				...none,
+				reason:
+					'This is a vision add-on (projector), not a model on its own. OpenHarness loads it automatically with the chat model from the same repo, so that model can read images.',
+			};
+		}
 		if (m.capability === 'text-generation' || m.capability === 'vision-text') {
 			return { ...none, runtime: 'llama-server', workflows: ['chat'] };
 		}
@@ -549,6 +564,52 @@ const MODELS_RAW = [
 		file_count: 1,
 		total_size: 5_700_000_000,
 		pinned: true,
+	},
+	// Vision pair: the chat model reads images through the projector from the
+	// same repo (mirrors registry::pair_vision).
+	{
+		id: 'gemma-3-4b-it-q4_k_m',
+		repo_id: 'unsloth/gemma-3-4b-it-GGUF',
+		revision: 'main',
+		display_name: 'Gemma 3 4B IT Q4_K_M',
+		architecture: 'gemma3',
+		capability: 'vision-text',
+		format: 'gguf' as const,
+		task: 'image-text-to-text',
+		local_path: null,
+		params_b: 3.9,
+		quantization: 'Q4_K_M',
+		context_train: 131072,
+		installed_at: 1749500000,
+		primary_file_path: 'C:\\mock\\models\\gemma-3-4b-it-Q4_K_M.gguf',
+		primary_file_size: 2_490_000_000,
+		primary_rel_path: 'gemma-3-4b-it-Q4_K_M.gguf',
+		primary_sha256: null,
+		file_count: 1,
+		total_size: 2_490_000_000,
+		pinned: false,
+	},
+	{
+		id: 'gemma-3-4b-it-mmproj-f16',
+		repo_id: 'unsloth/gemma-3-4b-it-GGUF',
+		revision: 'main',
+		display_name: 'Gemma 3 4B IT mmproj F16',
+		architecture: 'clip',
+		capability: 'vision-text',
+		format: 'gguf' as const,
+		task: 'image-text-to-text',
+		local_path: null,
+		params_b: 0.4,
+		quantization: 'F16',
+		context_train: null,
+		installed_at: 1749500000,
+		primary_file_path: 'C:\\mock\\models\\mmproj-F16.gguf',
+		primary_file_size: 851_000_000,
+		primary_rel_path: 'mmproj-F16.gguf',
+		primary_sha256: null,
+		file_count: 1,
+		total_size: 851_000_000,
+		pinned: false,
 	},
 	{
 		id: 'glm-5.3-flash-ud-q2_k_xl',
@@ -867,11 +928,53 @@ const MODELS_RAW = [
 ];
 
 /** Catalog fixtures with resolved capability records, as the backend returns them. */
-const MODELS = MODELS_RAW.map((m) => ({
-	...m,
-	task: m.task as string | null,
-	caps: resolveMockCaps({ ...m, task: m.task ?? null }),
-}));
+const MODELS = pairMockVision(
+	MODELS_RAW.map((m) => ({
+		...m,
+		task: m.task as string | null,
+		caps: resolveMockCaps({ ...m, task: m.task ?? null }),
+	})),
+);
+
+/** Mirrors capabilities::is_vision_projector. */
+function isMockProjector(m: {
+	format: string;
+	architecture?: string | null;
+	primary_rel_path?: string | null;
+	display_name: string;
+}): boolean {
+	if (m.format !== 'gguf') return false;
+	if ((m.architecture ?? '').toLowerCase() === 'clip') return true;
+	const name = m.primary_rel_path ?? m.display_name;
+	return (name.split(/[\\/]/).pop() ?? name).toLowerCase().includes('mmproj');
+}
+
+/** Mirrors registry::pair_vision: same-repo projector, F16 > F32 > other. */
+function pairMockVision<
+	T extends {
+		repo_id: string;
+		format: string;
+		architecture?: string | null;
+		primary_rel_path?: string | null;
+		primary_file_path: string;
+		display_name: string;
+		caps: ModelCaps;
+	},
+>(models: T[]): T[] {
+	const rank = (m: T) => {
+		const n = (m.primary_rel_path ?? m.display_name).toLowerCase();
+		return n.includes('f16') ? 0 : n.includes('f32') ? 1 : 2;
+	};
+	const projectors = models.filter(isMockProjector);
+	for (const m of models) {
+		if (m.caps.runtime !== 'llama-server' || !m.caps.workflows.includes('chat')) continue;
+		const best = projectors
+			.filter((p) => p.repo_id === m.repo_id && p.primary_file_path)
+			.sort((a, b) => rank(a) - rank(b))[0];
+		if (best) m.caps = { ...m.caps, vision: true, mmproj_path: best.primary_file_path };
+	}
+	return models;
+}
 
 const settings = new Map<string, string>();
 
@@ -2590,27 +2693,81 @@ interface MockConversation {
 const mockConvs = new Map<string, MockConversation>();
 let convCounter = 0;
 
-async function simulateChatReply(convId: string, content: string) {
+/** Mirrors vision::NOT_VISION. */
+const MOCK_NOT_VISION =
+	"The loaded model can't read images. Load a chat model whose repo includes a vision projector (an mmproj file), such as Gemma 3 or Qwen2.5-VL, and install the projector too.";
+
+/** Mirrors vision::model_reads_images: a paired projector, launched by llama-server. */
+function mockServedModelSeesImages(): boolean {
+	if (engineState.phase !== 'ready' || engineState.launcher === 'ssd_stream') return false;
+	return MODELS.find((m) => m.id === engineState.model_id)?.caps.vision === true;
+}
+
+let mockDescribeCancel: (() => void) | null = null;
+
+/** Streams a canned description; resolves with the text (partial on Stop). */
+async function simulateDescribe(
+	image: string,
+	prompt: string,
+	channel: { onmessage: (e: DescribeEvent) => void },
+): Promise<string> {
+	mockDescribeCancel?.();
+	let stopped = false;
+	const stop = () => {
+		stopped = true;
+	};
+	mockDescribeCancel = stop;
+	channel.onmessage({
+		type: 'started',
+		model_id: String(engineState.model_id),
+	});
+	const file = image.split(/[\\/]/).pop() ?? image;
+	const ask = prompt.trim() || 'Describe this image in detail.';
+	const reply =
+		`(Mock vision reply to “${ask}” for ${file}.) The image shows a wide scene with a clear ` +
+		`subject in the foreground, soft natural light from the left and a muted background. ` +
+		`Colours lean warm; the composition follows the rule of thirds. The real backend sends ` +
+		`the image to llama-server with the model's vision projector.`;
+	let acc = '';
+	for (const word of reply.split(/(?<=\s)/)) {
+		if (stopped) break;
+		await sleep(mockTokenDelayMs());
+		if (stopped) break;
+		acc += word;
+		channel.onmessage({ type: 'token', delta: word });
+	}
+	if (mockDescribeCancel === stop) mockDescribeCancel = null;
+	return acc;
+}
+
+async function simulateChatReply(convId: string, content: string, images: string[] = []) {
 	if (!mockConvs.has(convId)) return;
 	mockChatTurns += 1;
 	try {
-		await streamChatReply(convId, content);
+		await streamChatReply(convId, content, images);
 	} finally {
 		mockChatTurns -= 1;
 	}
 }
 
-async function streamChatReply(convId: string, content: string) {
+async function streamChatReply(convId: string, content: string, images: string[] = []) {
 	const conv = mockConvs.get(convId);
 	if (!conv) return;
 	const chat = (e: ChatEvent) => emit('subscribe_chat_events', e);
 
 	const userSeq = conv.messages.length;
-	conv.messages.push({ seq: userSeq, role: 'user', content, ts: now() });
+	conv.messages.push({
+		seq: userSeq,
+		role: 'user',
+		content,
+		ts: now(),
+		...(images.length ? { images: [...images] } : {}),
+	});
 	conv.summary.message_count = conv.messages.length;
 	conv.summary.updated_at = now();
 	if (!conv.summary.title) {
-		conv.summary.title = content.length > 48 ? content.slice(0, 48) + '…' : content;
+		const seed = content.trim() ? content : 'Image';
+		conv.summary.title = seed.length > 48 ? seed.slice(0, 48) + '…' : seed;
 	}
 	chat({ type: 'user_message_stored', conv_id: convId, seq: userSeq });
 
@@ -2643,6 +2800,10 @@ async function streamChatReply(convId: string, content: string) {
 			'\treturn 100 * 2 ** (attempt - 1);\n}\n```\n\n' +
 			`| attempt | delay |\n| --- | --- |\n| 1 | 100ms |\n| 2 | 200ms |\n\n` +
 			`See [the docs](https://example.com/docs) for *more details*.`
+		: images.length
+			? `I can see ${images.length === 1 ? 'the image' : `${images.length} images`} you attached` +
+				(content.trim() ? ` and your question “${content.trim()}”.` : '.') +
+				` (Mock vision reply: the real backend sends the pixels to llama-server with the model's projector.)`
 			: `Here is a mock streamed reply to “${content.trim()}”. The real backend runs ` +
 				`llama-server with your loaded model; this browser harness just exercises the UI.`;
 	let acc = '';
@@ -3055,7 +3216,11 @@ const CURATED_PICKS: Array<Omit<CuratedPick, 'fits'>> = [
 ];
 
 /** Mirror of store::quant_fits (§9.6) against the mock GPU's free VRAM. */
-function mockQuantFits(files: HfFile[], freeMb: number): QuantFit[] {
+function mockQuantFits(allFiles: HfFile[], freeMb: number): QuantFit[] {
+	// A vision projector (mmproj) is an add-on, never a quant (store::is_projector_file).
+	const files = allFiles.filter(
+		(f) => !(f.path.split('/').pop() ?? f.path).toLowerCase().includes('mmproj'),
+	);
 	const FIXED_OVERHEAD_MB = 1517 + 577;
 	const KV_ALLOWANCE_MB = 768;
 
@@ -3591,8 +3756,21 @@ export async function mockInvoke<T>(cmd: string, args?: Record<string, unknown>)
 		case 'delete_conversation':
 			mockConvs.delete(a['id']);
 			return undefined as T;
-		case 'send_message':
-			void simulateChatReply(a['convId'], a['content']);
+		case 'send_message': {
+			const images = (a['images'] as string[] | undefined) ?? [];
+			if (images.length > 4) throw new Error('Attach at most 4 images to one message.');
+			if (images.length && !mockServedModelSeesImages()) throw new Error(MOCK_NOT_VISION);
+			void simulateChatReply(a['convId'], a['content'], images);
+			return undefined as T;
+		}
+		case 'describe_image': {
+			if (engineState.phase !== 'ready') throw new Error('Load a vision model first.');
+			if (!mockServedModelSeesImages()) throw new Error(MOCK_NOT_VISION);
+			const channel = a['channel'] as { onmessage: (e: DescribeEvent) => void };
+			return (await simulateDescribe(String(a['image']), String(a['prompt'] ?? ''), channel)) as T;
+		}
+		case 'cancel_describe':
+			mockDescribeCancel?.();
 			return undefined as T;
 		case 'cancel_stream':
 			return undefined as T;

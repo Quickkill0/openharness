@@ -55,6 +55,31 @@ export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Pr
 }
 
 /**
+ * Invoke a command that streams to its own per-call `channel` arg and
+ * resolves when the stream ends (e.g. `describe_image`). The channel is held
+ * by this call's closure until the command resolves; the browser mock gets a
+ * plain `{ onmessage }` in the same arg slot.
+ */
+export async function invokeStreaming<T, R>(
+	cmd: string,
+	args: Record<string, unknown>,
+	onmessage: (msg: T) => void,
+): Promise<R> {
+	if (IS_TAURI) {
+		const channel = new Channel<T>();
+		channel.onmessage = onmessage;
+		try {
+			return await tauriInvoke<R>(cmd, { ...args, channel });
+		} finally {
+			channel.onmessage = () => {};
+		}
+	}
+	const { mockInvoke } = await import('./mock');
+	const channel: ChannelLike<T> = { onmessage };
+	return mockInvoke<R>(cmd, { ...args, channel });
+}
+
+/**
  * Strong references to every Channel we hand to Tauri. The Tauri IPC bridge
  * does NOT keep the JS `Channel` alive on its own, so a caller that discards
  * the returned handle (as every status store does) lets V8 garbage-collect the

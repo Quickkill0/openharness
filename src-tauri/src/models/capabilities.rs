@@ -91,6 +91,14 @@ pub struct ModelCaps {
     /// (Qwen-Image-Edit). Kontext without one is a text-to-image model.
     #[serde(default)]
     pub edit_requires_image: bool,
+    /// Chat model that can read images: a vision projector (mmproj GGUF) from
+    /// the same repo is installed. Set by `registry::pair_vision`, never by
+    /// `resolve`, which sees one model at a time.
+    #[serde(default)]
+    pub vision: bool,
+    /// The projector llama-server loads with `--mmproj` when `vision`.
+    #[serde(default)]
+    pub mmproj_path: Option<String>,
     /// Honest copy explaining why the model can't run, when it can't.
     pub reason: Option<String>,
 }
@@ -313,6 +321,22 @@ fn with_edit_kind(mut caps: ModelCaps, m: &InstalledModel) -> ModelCaps {
     caps
 }
 
+pub const VISION_PROJECTOR_REASON: &str = "This is a vision add-on (projector), not a model on its own. OpenHarness loads it automatically with the chat model from the same repo, so that model can read images.";
+
+/// A multimodal projector GGUF (`mmproj-*.gguf`, architecture `clip`): the
+/// image encoder llama-server loads beside a chat model with `--mmproj`.
+pub fn is_vision_projector(m: &InstalledModel) -> bool {
+    if m.format != "gguf" {
+        return false;
+    }
+    if m.architecture.as_deref().is_some_and(|a| a.eq_ignore_ascii_case("clip")) {
+        return true;
+    }
+    let name = m.primary_rel_path.as_deref().unwrap_or(&m.display_name);
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    file.to_ascii_lowercase().contains("mmproj")
+}
+
 fn not_runnable(reason: &str) -> ModelCaps {
     ModelCaps { reason: Some(reason.into()), ..Default::default() }
 }
@@ -460,6 +484,11 @@ pub fn resolve(m: &InstalledModel) -> ModelCaps {
     }
 
     if m.format == "gguf" {
+        // A vision repo's projector classifies like its chat model (same card),
+        // but it can't run alone: it's loaded beside that model instead.
+        if is_vision_projector(m) {
+            return not_runnable(VISION_PROJECTOR_REASON);
+        }
         return match m.capability {
             Capability::TextGeneration | Capability::VisionText => ModelCaps {
                 runtime: Some(RuntimeKind::LlamaServer),
@@ -888,6 +917,53 @@ mod tests {
         assert_eq!(caps.companion_arch.as_deref(), Some("qwen_image"));
         assert!(caps.reason.is_none());
         assert!(!caps.workflows.contains(&Workflow::Chat));
+    }
+
+    /// A resolved GGUF from `repo` stored at `path`, named by its repo file.
+    fn gguf_file(repo: &str, rel: &str, cap: Capability, arch: &str, path: &str) -> InstalledModel {
+        let mut m = model("gguf", cap, Some("image-text-to-text"), Some(arch));
+        m.repo_id = repo.into();
+        m.primary_rel_path = Some(rel.into());
+        m.display_name = rel.trim_end_matches(".gguf").replace(['-', '.'], " ");
+        m.primary_file_path = path.into();
+        m.caps = resolve(&m);
+        m
+    }
+
+    #[test]
+    fn vision_projector_is_an_add_on_not_a_chat_model() {
+        // Same card as its chat model (image-text-to-text), so it would
+        // classify VisionText → Chat without the projector check.
+        let by_name = gguf_file("u/gemma-3-12b-it-GGUF", "mmproj-F16.gguf", Capability::VisionText, "gemma3", "C:/m/a.gguf");
+        let by_arch = gguf_file("u/x-GGUF", "projector.gguf", Capability::Other, "clip", "C:/m/b.gguf");
+        for p in [&by_name, &by_arch] {
+            assert!(is_vision_projector(p));
+            assert_eq!(p.caps.runtime, None);
+            assert!(p.caps.workflows.is_empty());
+            assert_eq!(p.caps.reason.as_deref(), Some(VISION_PROJECTOR_REASON));
+        }
+        let chat = gguf_file("u/gemma-3-12b-it-GGUF", "gemma-3-12b-it-Q4_K_M.gguf", Capability::VisionText, "gemma3", "C:/m/c.gguf");
+        assert!(!is_vision_projector(&chat));
+        assert_eq!(chat.caps.workflows, vec![Workflow::Chat]);
+    }
+
+    #[test]
+    fn chat_model_pairs_with_same_repo_projector_preferring_f16() {
+        let repo = "u/gemma-3-12b-it-GGUF";
+        let mut models = vec![
+            gguf_file(repo, "gemma-3-12b-it-Q4_K_M.gguf", Capability::VisionText, "gemma3", "C:/m/chat.gguf"),
+            gguf_file(repo, "mmproj-Q8_0.gguf", Capability::VisionText, "clip", "C:/m/q8.gguf"),
+            gguf_file(repo, "mmproj-F16.gguf", Capability::VisionText, "clip", "C:/m/f16.gguf"),
+            // Another repo's chat model never borrows this projector.
+            gguf_file("u/other-GGUF", "other-Q4_K_M.gguf", Capability::TextGeneration, "llama", "C:/m/other.gguf"),
+        ];
+        crate::models::registry::pair_vision(&mut models);
+        assert!(models[0].caps.vision);
+        assert_eq!(models[0].caps.mmproj_path.as_deref(), Some("C:/m/f16.gguf"));
+        assert!(!models[3].caps.vision);
+        assert_eq!(models[3].caps.mmproj_path, None);
+        // Projectors themselves stay add-ons.
+        assert!(!models[1].caps.vision && !models[2].caps.vision);
     }
 
     #[test]

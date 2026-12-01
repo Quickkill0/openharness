@@ -23,6 +23,8 @@ async function fixture() {
 
 afterEach(() => { cleanup(); clear(); vi.clearAllMocks(); });
 
+const projector = (files: HfFile[]) => files.find((f) => f.path === 'mmproj-F16.gguf')!;
+
 describe('split GGUF Store rows', () => {
     it('offers a complete set without GPU estimates and forwards the known HF task', async () => {
         const { files } = await fixture();
@@ -37,7 +39,9 @@ describe('split GGUF Store rows', () => {
             repoId, revision: 'main', format: 'gguf', task: 'feature-extraction',
             files: files.filter((f) => f.path.startsWith('UD-Q2_K_XL/')),
         }));
-        expect(startDownload).not.toHaveBeenCalled();
+        // The repo's vision projector rides along as its own single download.
+        await waitFor(() => expect(startDownload).toHaveBeenCalledWith(repoId, 'main', projector(files)));
+        expect(startDownload).toHaveBeenCalledOnce();
     });
     it('shows one row with total size and four parts, and queues only the whole set', async () => {
         const { files, quantFits } = await fixture();
@@ -50,8 +54,8 @@ describe('split GGUF Store rows', () => {
         })));
         render(FileTree, { files, repoId, quantFits: [...quantFits].reverse(), ondownloadqueued });
         const table = screen.getByRole('table');
-        // Header, split set, and unrelated mmproj file. No row per shard.
-        expect(within(table).getAllByRole('row')).toHaveLength(3);
+        // Header and split set. No row per shard, and the projector is no quant.
+        expect(within(table).getAllByRole('row')).toHaveLength(2);
         const tag = within(table).getByText(/split · 4 parts/);
         expect(tag.closest('tr')!.textContent).toContain('100.6 GB');
         const download = within(tag.closest('tr')!).getByRole('button', { name: 'Download Q2_K_XL' });
@@ -60,9 +64,11 @@ describe('split GGUF Store rows', () => {
             repoId, revision: 'main', files: members, format: 'gguf', task: null,
         }));
         await waitFor(() => expect(ondownloadqueued).toHaveBeenCalledOnce());
-        expect(startDownload).not.toHaveBeenCalled();
-        expect(downloadStore.jobs.size).toBe(4);
-        expect([...downloadStore.jobs.values()].every((j) => j.group_id === 'group')).toBe(true);
+        expect(startDownload).toHaveBeenCalledOnce();
+        expect(startDownload).toHaveBeenCalledWith(repoId, 'main', projector(files));
+        const jobs = [...downloadStore.jobs.values()];
+        expect(jobs.filter((j) => j.group_id === 'group')).toHaveLength(4);
+        expect(jobs.filter((j) => !j.group_id).map((j) => j.file)).toEqual(['mmproj-F16.gguf']);
         await fireEvent.click(screen.getByRole('button', { name: /All files & formats/ }));
         for (const file of members) expect(screen.queryByRole('button', { name: `Download ${file.path.split('/').pop()}` })).toBeNull();
     });
@@ -96,5 +102,50 @@ describe('split GGUF Store rows', () => {
         expect(within(screen.getByRole('table')).queryByText('Installed')).toBeNull();
         await view.rerender({ files, repoId, quantFits, installed: [{ ...model, primary_rel_path: primary.path.replace('UD-Q2_K_XL/', 'other/') }] });
         expect(within(screen.getByRole('table')).queryByText('Installed')).toBeNull();
+    });
+});
+
+describe('vision projector downloads', () => {
+    const visionRepo = 'unsloth/gemma-3-4b-it-GGUF';
+    const files: HfFile[] = [
+        { path: 'gemma-3-4b-it-Q4_K_M.gguf', size: 2_490_000_000, is_lfs: true },
+        { path: 'mmproj-F32.gguf', size: 1_700_000_000, is_lfs: true },
+        { path: 'mmproj-F16.gguf', size: 851_000_000, is_lfs: true },
+    ];
+
+    async function downloadQuant(props: Partial<{ installed: InstalledModel[] }> = {}) {
+        render(FileTree, { files, repoId: visionRepo, quantFits: [], ...props });
+        await fireEvent.click(screen.getByRole('button', { name: /All files & formats/ }));
+        await fireEvent.click(screen.getByRole('button', { name: 'Download gemma-3-4b-it-Q4_K_M.gguf' }));
+        await waitFor(() => expect(startDownload).toHaveBeenCalledWith(visionRepo, 'main', files[0]));
+    }
+
+    it('queues the F16 projector with a chat quant, once', async () => {
+        vi.mocked(startDownload).mockResolvedValueOnce('quant').mockResolvedValueOnce('proj')
+            .mockResolvedValueOnce('quant-2');
+        await downloadQuant();
+        await waitFor(() => expect(startDownload).toHaveBeenCalledTimes(2));
+        expect(startDownload).toHaveBeenLastCalledWith(visionRepo, 'main', files[2]);
+        expect(toasts.value.some((t) => t.message.includes('mmproj-F16.gguf'))).toBe(true);
+        expect(downloadStore.jobs.get('proj')?.file).toBe('mmproj-F16.gguf');
+        vi.mocked(startDownload).mockClear();
+        await fireEvent.click(screen.getByRole('button', { name: 'Download gemma-3-4b-it-Q4_K_M.gguf' }));
+        await waitFor(() => expect(startDownload).toHaveBeenCalledWith(visionRepo, 'main', files[0]));
+        // The projector is already downloading, so it is not queued again.
+        expect(startDownload).toHaveBeenCalledOnce();
+    });
+
+    it('skips an installed projector and keeps the quant when the projector fails to start', async () => {
+        const models = await mockInvoke<InstalledModel[]>('list_local_models');
+        const mmproj = models.find((m) => m.id === 'gemma-3-4b-it-mmproj-f16')!;
+        await downloadQuant({ installed: [{ ...mmproj, primary_sha256: null }] });
+        expect(startDownload).toHaveBeenCalledOnce();
+        cleanup(); clear(); vi.clearAllMocks();
+
+        vi.mocked(startDownload).mockResolvedValueOnce('quant').mockRejectedValueOnce('disk full');
+        await downloadQuant();
+        await waitFor(() => expect(toasts.value.some((t) => t.variant === 'warning'
+            && t.message.includes('disk full'))).toBe(true));
+        expect(downloadStore.jobs.has('quant')).toBe(true);
     });
 });

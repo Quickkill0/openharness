@@ -39,11 +39,17 @@
 	import ContextUsage from '$lib/components/chat/ContextUsage.svelte';
 	import ThinkingBlock from '$lib/components/chat/ThinkingBlock.svelte';
 	import { groupConversations, relTime } from '$lib/components/chat/chatMeta';
+	import { fileSrc } from '$lib/ipc/backend';
 
 	let configOpen = $state(false);
 	let searchQuery = $state('');
 	let scrollEl = $state<HTMLDivElement | null>(null);
 	let modelName = $state<string | null>(null);
+	/**
+	 * The loaded model reads images: it has a paired vision projector and
+	 * llama-server runs it (the native engine has no image encoder).
+	 */
+	let modelSeesImages = $state(false);
 	let copiedSeq = $state<number | null>(null);
 
 	const ready = $derived(engineStore.isReady);
@@ -112,13 +118,13 @@
 	}
 
 	/** Composer send — creates a conversation on the fly from the empty state. */
-	async function handleSend(text: string) {
+	async function handleSend(text: string, images: string[] = []) {
 		if (!chatStore.activeId) {
 			const id = await createConversation();
 			// Throw so the composer restores the typed message.
 			if (!id) throw new Error('could not create a conversation');
 		}
-		await sendMessage(text);
+		await sendMessage(text, images);
 	}
 
 	function handleNewChat() {
@@ -254,7 +260,10 @@
 	<!-- Chat column -->
 	<section class="chat-main {configOpen ? 'with-panel' : ''}">
 		<header class="chat-head">
-			<ChatModelPicker oncurrent={(n) => (modelName = n)} />
+			<ChatModelPicker
+				oncurrent={(n) => (modelName = n)}
+				onmodel={(m) => (modelSeesImages = !!m?.caps.vision)}
+			/>
 			<span class="title" title={activeTitle ?? undefined}>
 				{activeTitle ?? (activeId ? 'New chat' : '')}
 			</span>
@@ -299,7 +308,12 @@
 						{/if}
 					</p>
 					<div class="mt-6 w-full">
-						<ChatComposer onsend={handleSend} {modelName} autofocus />
+						<ChatComposer
+							onsend={handleSend}
+							{modelName}
+							canAttach={modelSeesImages && engineStore.runningKind !== 'ssd_stream'}
+							autofocus
+						/>
 					</div>
 					{#if error}
 						<p class="wb-banner err mt-3 w-full">{error}</p>
@@ -323,7 +337,16 @@
 				{#each messages as msg (msg.seq)}
 					{#if msg.role === 'user'}
 						<div class="msg user">
-							<div class="bubble">{msg.content}</div>
+							{#if msg.images?.length}
+								<div class="msg-imgs">
+									{#each msg.images as img, i (img)}
+										<img src={fileSrc(img)} alt="Attached image {i + 1}" loading="lazy" />
+									{/each}
+								</div>
+							{/if}
+							{#if msg.content}
+								<div class="bubble">{msg.content}</div>
+							{/if}
 							<div class="msg-foot end">
 								<button
 									type="button"
@@ -426,7 +449,11 @@
 
 			<div class="composer-wrap">
 				<div class="composer-col">
-					<ChatComposer onsend={handleSend} {modelName} />
+					<ChatComposer
+						onsend={handleSend}
+						{modelName}
+						canAttach={modelSeesImages && engineStore.runningKind !== 'ssd_stream'}
+					/>
 				</div>
 			</div>
 		{/if}
@@ -622,6 +649,22 @@
 		display: flex;
 		flex-direction: column;
 		align-items: flex-end;
+	}
+	.msg-imgs {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		gap: 6px;
+		max-width: 85%;
+		margin-bottom: 6px;
+	}
+	.msg-imgs img {
+		max-width: 220px;
+		max-height: 220px;
+		border-radius: 10px;
+		border: 1px solid var(--border);
+		background: var(--elevated);
+		object-fit: cover;
 	}
 	.bubble {
 		width: fit-content;

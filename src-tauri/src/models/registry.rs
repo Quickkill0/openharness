@@ -336,8 +336,19 @@ pub async fn insert_repo_model(
 /// Look up a single installed model by its id.
 /// Returns `None` if no model with that id is in the catalog.
 pub async fn get_by_id(pool: &SqlitePool, id: &str) -> Result<Option<InstalledModel>, AppError> {
-    let row = db_models::get_by_id(pool, id).await?;
-    Ok(row.map(from_row))
+    let Some(mut model) = db_models::get_by_id(pool, id).await?.map(from_row) else {
+        return Ok(None);
+    };
+    if is_vision_candidate(&model) {
+        let siblings: Vec<InstalledModel> = db_models::list_installed(pool)
+            .await?
+            .into_iter()
+            .filter(|r| r.model.repo_id == model.repo_id)
+            .map(from_row)
+            .collect();
+        attach_projector(&mut model, &siblings);
+    }
+    Ok(Some(model))
 }
 
 // ---------------------------------------------------------------------------
@@ -346,7 +357,60 @@ pub async fn get_by_id(pool: &SqlitePool, id: &str) -> Result<Option<InstalledMo
 
 pub async fn list(pool: &SqlitePool) -> Result<Vec<InstalledModel>, AppError> {
     let rows = db_models::list_installed(pool).await?;
-    Ok(rows.into_iter().map(from_row).collect())
+    let mut models: Vec<InstalledModel> = rows.into_iter().map(from_row).collect();
+    pair_vision(&mut models);
+    Ok(models)
+}
+
+// ---------------------------------------------------------------------------
+// Vision pairing
+// ---------------------------------------------------------------------------
+
+/// A llama-server chat model, the only kind that can take a projector.
+fn is_vision_candidate(m: &InstalledModel) -> bool {
+    m.caps.runtime == Some(capabilities::RuntimeKind::LlamaServer)
+        && m.caps.workflows.contains(&capabilities::Workflow::Chat)
+}
+
+/// Prefer full-precision projectors: quantizing the image encoder costs more
+/// quality than it saves, and repos usually ship F16 beside smaller ones.
+fn projector_rank(m: &InstalledModel) -> u8 {
+    let name = m.primary_rel_path.as_deref().unwrap_or(&m.display_name).to_ascii_lowercase();
+    if name.contains("f16") {
+        0
+    } else if name.contains("f32") {
+        1
+    } else {
+        2
+    }
+}
+
+/// Give `model` the best installed projector from the same repo, if any.
+fn attach_projector(model: &mut InstalledModel, candidates: &[InstalledModel]) {
+    if !is_vision_candidate(model) {
+        return;
+    }
+    let best = candidates
+        .iter()
+        .filter(|c| c.repo_id == model.repo_id && capabilities::is_vision_projector(c))
+        .filter(|c| !c.primary_file_path.is_empty())
+        .min_by_key(|c| (projector_rank(c), std::cmp::Reverse(c.installed_at)));
+    if let Some(p) = best {
+        model.caps.vision = true;
+        model.caps.mmproj_path = Some(p.primary_file_path.clone());
+    }
+}
+
+/// Mark every chat model whose repo also has an installed projector.
+pub fn pair_vision(models: &mut [InstalledModel]) {
+    let projectors: Vec<InstalledModel> =
+        models.iter().filter(|m| capabilities::is_vision_projector(m)).cloned().collect();
+    if projectors.is_empty() {
+        return;
+    }
+    for m in models.iter_mut() {
+        attach_projector(m, &projectors);
+    }
 }
 
 /// Find the catalog model whose root dir or primary file is `path` — lets

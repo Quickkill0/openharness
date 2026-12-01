@@ -306,6 +306,8 @@ pub fn run() {
             commands::chat::get_conversation,
             commands::chat::delete_conversation,
             commands::chat::send_message,
+            commands::chat::describe_image,
+            commands::chat::cancel_describe,
             commands::chat::cancel_stream,
             commands::chat::chat_truncate_from,
             commands::chat::chat_regenerate,

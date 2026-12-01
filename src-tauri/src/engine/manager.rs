@@ -77,6 +77,8 @@ pub struct ModelLoadArgs {
     pub mlock: bool,
     /// Extra llama-server flags from the load planner, appended verbatim.
     pub extra_args: Vec<String>,
+    /// Vision projector loaded beside the model (`--mmproj`), when paired.
+    pub mmproj: Option<PathBuf>,
 }
 
 impl Default for ModelLoadArgs {
@@ -93,6 +95,7 @@ impl Default for ModelLoadArgs {
             mmap: true,
             mlock: false,
             extra_args: Vec::new(),
+            mmproj: None,
         }
     }
 }
@@ -501,6 +504,8 @@ pub(crate) fn start_with_native(pool: SqlitePool, http: Client, native_binary: P
                         host: "127.0.0.1".into(),
                         port,
                         extra_args: load_args.extra_args.clone(),
+                        // The native engine has no image encoder.
+                        mmproj: if native { None } else { load_args.mmproj.clone() },
                     };
 
                     let mut server = match LlamaServer::start(&bin, args).await {
