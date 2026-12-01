@@ -260,6 +260,10 @@
 				library: card.library_name,
 				tags: card.tags,
 				layout: details.layout.kind,
+				has_projector:
+					details.layout.kind === 'gguf'
+						? details.siblings.some((f) => f.path.toLowerCase().includes('mmproj'))
+						: undefined,
 			},
 		])
 			.then((v) => (sharpVerdict = v[0] ?? null))
@@ -320,7 +324,9 @@
 				revision: 'main',
 				files: repoSubset,
 				format: repoFormat,
-				task: details.card.pipeline_tag ?? null,
+				// Installed folders route to Studio by task alone, so a repo the
+				// Store says won't run (an adapter, say) is saved without one.
+				task: verdict && !verdict.runnable ? null : (details.card.pipeline_tag ?? null),
 			});
 			// Member jobs are created backend-side — refresh the store so the
 			// drawer shows the whole group immediately.

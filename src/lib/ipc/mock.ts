@@ -3141,7 +3141,19 @@ function mockResolve(q: RunnabilityQuery): Runnability {
 		hint = 'safetensors';
 	}
 
+	// Mirrors store.rs is_adapter_repo / ADAPTER_REASON.
+	if (tags.some((t) => t === 'lora' || t.startsWith('base_model:adapter:'))) {
+		return { runnable: false, runtime: null, pipeline: null, available: false,
+			reason: "This is an adapter (LoRA) that changes a base model; OpenHarness can't load adapters, only complete models",
+		};
+	}
+
 	if (hint === 'gguf') {
+		if (task === 'image-text-to-text' && q.has_projector === false) {
+			return { runnable: true, runtime: 'llama-cpp', pipeline: null, available: true,
+				reason: "Runs on llama.cpp as a text model: this repo has no vision projector, so it can't read images",
+			};
+		}
 		if (['text-generation', '', 'feature-extraction', 'sentence-similarity', 'image-text-to-text'].includes(task)) {
 			return { runnable: true, runtime: 'llama-cpp', pipeline: null, available: true, reason: 'Runs on llama.cpp',
 			};

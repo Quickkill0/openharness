@@ -52,6 +52,10 @@ pub struct RunnabilityQuery {
     pub tags: Vec<String>,
     #[serde(default)]
     pub layout: Option<LayoutKind>,
+    /// Detail pages only: whether the repo ships an mmproj vision projector.
+    /// None on list rows, where the file list isn't known.
+    #[serde(default)]
+    pub has_projector: Option<bool>,
 }
 
 /// Model-format hint derived from layout (exact) or card signals (guess).
@@ -182,10 +186,32 @@ pub fn static_pipelines() -> Vec<PipelineCapability> {
     ]
 }
 
+/// LoRA / PEFT adapter repos: weights that patch a base model, not a model on
+/// their own. HF marks them with a `lora` tag or a `base_model:adapter:` tag.
+fn is_adapter_repo(q: &RunnabilityQuery) -> bool {
+    q.tags.iter().any(|t| {
+        let t = t.to_ascii_lowercase();
+        t == "lora" || t.starts_with("base_model:adapter:")
+    })
+}
+
+pub const ADAPTER_REASON: &str =
+    "This is an adapter (LoRA) that changes a base model; OpenHarness can't load adapters, only complete models";
+
 /// Resolve a single query against the (live or static) pipeline table.
 pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnability {
     let hint = format_hint(q);
     let task = q.task.as_deref().unwrap_or("");
+
+    if is_adapter_repo(q) {
+        return Runnability {
+            runnable: false,
+            runtime: None,
+            pipeline: None,
+            available: false,
+            reason: ADAPTER_REASON.into(),
+        };
+    }
 
     // llama.cpp path: GGUF text generation / embeddings. A GGUF repo with no
     // pipeline_tag is overwhelmingly a text-generation quant dump.
@@ -206,13 +232,21 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                 reason: "Runs on llama.cpp (embeddings)".into(),
             },
             // Vision chat GGUFs: llama.cpp reads images through the repo's
-            // mmproj projector, which the Store downloads alongside.
+            // mmproj projector, which the Store downloads alongside. Only the
+            // detail page knows whether the repo ships one.
             "image-text-to-text" => Runnability {
                 runnable: true,
                 runtime: Some(Runtime::LlamaCpp),
                 pipeline: None,
                 available: true,
-                reason: "Runs on llama.cpp (reads images with its vision projector)".into(),
+                reason: match q.has_projector {
+                    Some(true) => "Runs on llama.cpp (reads images with its vision projector)",
+                    Some(false) => {
+                        "Runs on llama.cpp as a text model: this repo has no vision projector, so it can't read images"
+                    }
+                    None => "Runs on llama.cpp",
+                }
+                .into(),
             },
             // Qwen3-TTS talker GGUFs run on the qwentts.cpp sidecar, not
             // llama.cpp or the worker.
@@ -619,6 +653,7 @@ mod tests {
             library: library.map(String::from),
             tags: tags.iter().map(|s| s.to_string()).collect(),
             layout,
+            has_projector: None,
         }
     }
 
@@ -641,6 +676,72 @@ mod tests {
         );
         assert!(r.runnable);
         assert_eq!(r.runtime, Some(Runtime::LlamaCpp));
+        // The list row can't see files, so it makes no promise about images.
+        assert!(!r.reason.contains("images"));
+
+        // Detail page with a projector promises image input; without one it
+        // says the repo can't read images.
+        let mut with = q(
+            "ggml-org/gemma-3-4b-it-GGUF",
+            Some("image-text-to-text"),
+            None,
+            &["gguf"],
+            Some(LayoutKind::Gguf),
+        );
+        with.has_projector = Some(true);
+        assert!(resolve(&with, &static_pipelines()).reason.contains("reads images"));
+        let mut without = with.clone();
+        without.has_projector = Some(false);
+        let r = resolve(&without, &static_pipelines());
+        assert!(r.runnable);
+        assert!(r.reason.contains("can't read images"));
+    }
+
+    #[test]
+    fn lora_adapters_are_download_only() {
+        // latent-consistency/lcm-lora-sdxl: diffusers library, text-to-image,
+        // a single pytorch_lora_weights.safetensors.
+        let r = resolve(
+            &q(
+                "latent-consistency/lcm-lora-sdxl",
+                Some("text-to-image"),
+                Some("diffusers"),
+                &[
+                    "diffusers",
+                    "lora",
+                    "text-to-image",
+                    "base_model:adapter:stabilityai/stable-diffusion-xl-base-1.0",
+                ],
+                Some(LayoutKind::SafetensorsSingle),
+            ),
+            &static_pipelines(),
+        );
+        assert!(!r.runnable);
+        assert_eq!(r.reason, ADAPTER_REASON);
+        // The adapter tag alone is enough (some cards omit the bare `lora`).
+        let r = resolve(
+            &q(
+                "someone/style-adapter",
+                Some("text-to-image"),
+                Some("diffusers"),
+                &["base_model:adapter:stabilityai/sdxl-turbo"],
+                None,
+            ),
+            &static_pipelines(),
+        );
+        assert!(!r.runnable);
+        // A quantized base model is not an adapter.
+        let r = resolve(
+            &q(
+                "ggml-org/gemma-3-4b-it-GGUF",
+                Some("image-text-to-text"),
+                None,
+                &["gguf", "base_model:quantized:google/gemma-3-4b-it"],
+                None,
+            ),
+            &static_pipelines(),
+        );
+        assert!(r.runnable);
     }
 
     #[test]
