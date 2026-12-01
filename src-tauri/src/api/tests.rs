@@ -948,10 +948,53 @@ async fn cancelled_jit_with_expired_model_and_queued_idle_keeps_controls_respons
         } else {
             let port = rig.api.status().await.unwrap().settings.port;
             rig.api.set_enabled(false).await.unwrap();
-            Some(
-                std::net::TcpListener::bind((BindAddress::HomeNetwork.ip(), port))
-                    .expect("reserve the stopped API port (still bound, or taken by a parallel test)"),
-            )
+            // DIAGNOSTIC (temporary, issue #1): who holds the port, and for how long.
+            let addr = (BindAddress::HomeNetwork.ip(), port);
+            let started = std::time::Instant::now();
+            let mut log = Vec::new();
+            let probe = |log: &mut Vec<String>, phase: &str| match std::net::TcpListener::bind(addr) {
+                Ok(l) => Some(l),
+                Err(e) => {
+                    let lo = std::net::TcpListener::bind(("127.0.0.1", port))
+                        .map(|_| ())
+                        .map_err(|e| e.raw_os_error());
+                    log.push(format!(
+                        "{phase} {:?}: any={:?} lo={lo:?}",
+                        started.elapsed(),
+                        e.raw_os_error()
+                    ));
+                    None
+                }
+            };
+            let mut holder = probe(&mut log, "immediate");
+            // Phase 1: let the runtime (and its IO driver) run, little real time passes.
+            for _ in 0..200 {
+                if holder.is_some() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                holder = probe(&mut log, "driver");
+            }
+            // Phase 2: real time passes, this runtime is blocked.
+            for _ in 0..300 {
+                if holder.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                holder = probe(&mut log, "blocked");
+            }
+            if !log.is_empty() {
+                let n = log.len();
+                let head: Vec<_> = log.iter().take(3).collect();
+                panic!(
+                    "[diag] port {port} freed={} after {:?}; {n} failures; first {head:?}; last {:?}",
+                    holder.is_some(),
+                    started.elapsed(),
+                    log.last()
+                );
+            }
+            holder
         };
         assert!(waiting.await.unwrap().is_err());
         // Advance beyond the next interval boundary (including timer-wheel rounding).
