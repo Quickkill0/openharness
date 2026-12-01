@@ -261,8 +261,8 @@ pub fn start(
                 ChatCmd::SendMessage { conv_id, content, images, reply } => {
                     let _reservation = activity_writer.reserve().await;
                     // 1. Engine must be in Ready state
-                    let (model_id, port, launcher) = match engine.status().await {
-                        EngineStatus::Ready { model_id, port, launcher, .. } => (model_id, port, launcher),
+                    let (model_id, port, sees_images) = match engine.status().await {
+                        EngineStatus::Ready { model_id, port, vision, .. } => (model_id, port, vision),
                         _ => {
                             let err = AppError::ChatNotReady;
                             let _ = bcast_tx_loop.send(ChatEvent::Error {
@@ -275,8 +275,6 @@ pub fn start(
                     };
                     // 1b. Images need a model that can see them; refuse before
                     // storing a turn the model would only describe as missing.
-                    let sees_images =
-                        super::vision::model_reads_images(&pool, &model_id, launcher).await;
                     if !images.is_empty() && !sees_images {
                         let _ = reply.send(Err(AppError::Other(super::vision::NOT_VISION.into())));
                         continue;
@@ -428,8 +426,8 @@ pub fn start(
                 // -------------------------------------------------------
                 ChatCmd::Regenerate { conv_id, seq, reply } => {
                     let _reservation = activity_writer.reserve().await;
-                    let (model_id, port, launcher) = match engine.status().await {
-                        EngineStatus::Ready { model_id, port, launcher, .. } => (model_id, port, launcher),
+                    let (model_id, port, sees_images) = match engine.status().await {
+                        EngineStatus::Ready { model_id, port, vision, .. } => (model_id, port, vision),
                         _ => {
                             let _ = reply.send(Err(AppError::ChatNotReady));
                             continue;
@@ -467,8 +465,6 @@ pub fn start(
                     }
 
                     let _ = reply.send(Ok(()));
-                    let sees_images =
-                        super::vision::model_reads_images(&pool, &model_id, launcher).await;
                     activity_writer.during(&model_id, stream_turn(
                         &pool,
                         &http,
@@ -485,8 +481,8 @@ pub fn start(
                 // -------------------------------------------------------
                 ChatCmd::Describe { image, prompt, events, cancel, reply } => {
                     let _reservation = activity_writer.reserve().await;
-                    let (model_id, port, launcher) = match engine.status().await {
-                        EngineStatus::Ready { model_id, port, launcher, .. } => (model_id, port, launcher),
+                    let (model_id, port, sees_images) = match engine.status().await {
+                        EngineStatus::Ready { model_id, port, vision, .. } => (model_id, port, vision),
                         _ => {
                             let _ = reply.send(Err(AppError::Other(
                                 "Load a vision model first.".into(),
@@ -494,7 +490,7 @@ pub fn start(
                             continue;
                         }
                     };
-                    if !super::vision::model_reads_images(&pool, &model_id, launcher).await {
+                    if !sees_images {
                         let _ = reply.send(Err(AppError::Other(super::vision::NOT_VISION.into())));
                         continue;
                     }
@@ -576,7 +572,7 @@ async fn stream_turn(
     conv_id: &str,
     model_id: &str,
     port: u16,
-    // The served model can read images (`vision::model_reads_images`).
+    // The running server was launched with a vision projector (`EngineStatus::Ready::vision`).
     sees_images: bool,
 ) {
     // Load full conversation history for the request.

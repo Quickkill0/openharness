@@ -45,11 +45,6 @@
 	let searchQuery = $state('');
 	let scrollEl = $state<HTMLDivElement | null>(null);
 	let modelName = $state<string | null>(null);
-	/**
-	 * The loaded model reads images: it has a paired vision projector and
-	 * llama-server runs it (the native engine has no image encoder).
-	 */
-	let modelSeesImages = $state(false);
 	let copiedSeq = $state<number | null>(null);
 
 	const ready = $derived(engineStore.isReady);
@@ -262,7 +257,6 @@
 		<header class="chat-head">
 			<ChatModelPicker
 				oncurrent={(n) => (modelName = n)}
-				onmodel={(m) => (modelSeesImages = !!m?.caps.vision)}
 			/>
 			<span class="title" title={activeTitle ?? undefined}>
 				{activeTitle ?? (activeId ? 'New chat' : '')}
@@ -311,7 +305,7 @@
 						<ChatComposer
 							onsend={handleSend}
 							{modelName}
-							canAttach={modelSeesImages && engineStore.runningKind !== 'ssd_stream'}
+							canAttach={engineStore.readsImages}
 							autofocus
 						/>
 					</div>
@@ -452,7 +446,7 @@
 					<ChatComposer
 						onsend={handleSend}
 						{modelName}
-						canAttach={modelSeesImages && engineStore.runningKind !== 'ssd_stream'}
+						canAttach={engineStore.readsImages}
 					/>
 				</div>
 			</div>

@@ -228,6 +228,17 @@ async fn handle_request(
             ))
         }
     };
+    // Before resolving the model, so a refused request never triggers a load.
+    if has_remote_media(&value) {
+        return Err((
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "Images must be sent inline as base64 data: URLs",
+                "remote_media_unsupported",
+            ),
+            record,
+        ));
+    }
     let model = match value
         .get("model")
         .and_then(Value::as_str)
@@ -407,5 +418,50 @@ impl UsageScanner {
                 self.overflow = true;
             }
         }
+    }
+}
+
+/// Whether the body names an image by anything but an inline `data:` URL.
+/// llama-server fetches remote media itself (following redirects), so with a
+/// vision model loaded a network client could make this PC reach hosts only
+/// it can see.
+fn has_remote_media(v: &Value) -> bool {
+    match v {
+        Value::Object(map) => map.iter().any(|(k, v)| {
+            (k == "image_url" && !media_url(v).is_some_and(is_data_url)) || has_remote_media(v)
+        }),
+        Value::Array(items) => items.iter().any(has_remote_media),
+        _ => false,
+    }
+}
+
+fn media_url(v: &Value) -> Option<&str> {
+    match v {
+        Value::String(s) => Some(s),
+        Value::Object(m) => m.get("url").and_then(Value::as_str),
+        _ => None,
+    }
+}
+
+fn is_data_url(u: &str) -> bool {
+    u.trim_start().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::has_remote_media;
+    use serde_json::json;
+
+    #[test]
+    fn only_inline_images_pass_the_proxy() {
+        let msg = |part: serde_json::Value| json!({ "model": "m", "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi" }, part] }] });
+        assert!(!has_remote_media(&json!({ "model": "m", "messages": [{ "role": "user", "content": "hi" }] })));
+        assert!(!has_remote_media(&msg(json!({ "type": "image_url", "image_url": { "url": "data:image/png;base64,iVBO" } }))));
+        assert!(!has_remote_media(&msg(json!({ "type": "image_url", "image_url": " DATA:image/jpeg;base64,/9j/" }))));
+        assert!(has_remote_media(&msg(json!({ "type": "image_url", "image_url": { "url": "http://10.0.0.1/admin" } }))));
+        assert!(has_remote_media(&msg(json!({ "type": "image_url", "image_url": "https://example.com/a.png" }))));
+        assert!(has_remote_media(&msg(json!({ "type": "image_url", "image_url": { "url": "file:///C:/secret.png" } }))));
+        // A malformed part is refused rather than guessed at.
+        assert!(has_remote_media(&msg(json!({ "type": "image_url", "image_url": { "href": "http://x" } }))));
     }
 }

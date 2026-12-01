@@ -23,11 +23,13 @@
 	import type { InstalledModel } from '$lib/types';
 
 	interface Props {
+		/** The Describe tab is showing. */
+		active?: boolean;
 		/** Hand the description to the Image tab as its prompt. */
 		onuseprompt?: (text: string) => void;
 	}
 
-	let { onuseprompt }: Props = $props();
+	let { active = true, onuseprompt }: Props = $props();
 
 	const DEFAULT_PROMPT = 'Describe this image in detail.';
 	const PRESETS = [
@@ -49,12 +51,23 @@
 	/** What the shown output was made from, for its caption. */
 	let shown = $state<{ image: string; model: string } | null>(null);
 	let copied = $state(false);
+	let picker = $state<ReturnType<typeof ModelPicker> | null>(null);
 
 	const busy = $derived(phase !== 'idle');
 	const canSubmit = $derived(!!model && !!image && prompt.trim().length > 0 && !busy);
-	const loadedHere = $derived(engineStore.isReady && engineStore.currentModelId === model);
+	// Loaded *with* its projector: a server started before the projector was
+	// installed can't read images, so Describe reloads it.
+	const loadedHere = $derived(engineStore.readsImages && engineStore.currentModelId === model);
 
 	onMount(() => void initEngineStore());
+
+	// The tab stays mounted, so re-read the catalog each time it is shown: a
+	// projector that finished downloading meanwhile makes a new vision model.
+	let wasActive = false;
+	$effect(() => {
+		if (active && !wasActive) void picker?.refresh();
+		wasActive = active;
+	});
 
 	// "Send to Describe" hands a path over through the store.
 	$effect(() => {
@@ -65,15 +78,17 @@
 
 	async function describe() {
 		if (!canSubmit || !image) return;
+		// What was asked, fixed at submit: the inputs stay editable while the
+		// model loads, and the result must match the image it shows.
+		const req = { model, image, prompt: prompt.trim(), label: selected?.display_name ?? model };
 		error = null;
 		output = '';
 		copied = false;
-		const target = selected;
-		shown = { image, model: target?.display_name ?? model };
+		shown = { image: req.image, model: req.label };
 		try {
 			if (!loadedHere) {
 				phase = 'loading';
-				const ok = await loadModel(model, 'text');
+				const ok = await loadModel(req.model, 'text');
 				if (!ok) {
 					phase = 'idle';
 					shown = null;
@@ -81,7 +96,7 @@
 				}
 			}
 			phase = 'reading';
-			const text = await describeImage(image, prompt.trim(), (ev) => {
+			const text = await describeImage(req.image, req.prompt, (ev) => {
 				if (ev.type === 'token') {
 					phase = 'streaming';
 					output += ev.delta;
@@ -131,6 +146,7 @@
 			valueKind="id"
 			emptyHint="vision"
 			bind:value={model}
+			bind:this={picker}
 			onmodel={(m) => (selected = m)}
 		/>
 		{#if model && !loadedHere && !busy}

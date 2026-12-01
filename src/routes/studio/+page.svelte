@@ -149,7 +149,7 @@
 			<TranscribeTask />
 		</div>
 		<div id="studio-panel-describe" role="tabpanel" aria-labelledby="studio-tab-describe" class="panel" hidden={active !== 'describe'}>
-			<DescribeTask onuseprompt={useAsImagePrompt} />
+			<DescribeTask active={active === 'describe'} onuseprompt={useAsImagePrompt} />
 		</div>
 		{#if active === 'library'}
 			<div id="studio-panel-library" role="tabpanel" aria-labelledby="studio-tab-library" class="panel">

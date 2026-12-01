@@ -43,6 +43,10 @@ pub enum EngineStatus {
         /// Context window (`--ctx-size`) the server was launched with.
         ctx: u32,
         launcher: EngineKind,
+        /// The server was launched with a vision projector (`--mmproj`), so it
+        /// reads images. What is running, not what is installed: a projector
+        /// installed after the load doesn't count until the next load.
+        vision: bool,
     },
     Failed {
         error: String,
@@ -507,6 +511,7 @@ pub(crate) fn start_with_native(pool: SqlitePool, http: Client, native_binary: P
                         // The native engine has no image encoder.
                         mmproj: if native { None } else { load_args.mmproj.clone() },
                     };
+                    let vision = args.mmproj.is_some();
 
                     let mut server = match LlamaServer::start(&bin, args).await {
                         Ok(s) => s,
@@ -556,7 +561,7 @@ pub(crate) fn start_with_native(pool: SqlitePool, http: Client, native_binary: P
 
                     current_server = Some(server);
                     current_model = Some(model_id.clone());
-                    last_status = EngineStatus::Ready { model_id, port, ctx: load_args.ctx, launcher };
+                    last_status = EngineStatus::Ready { model_id, port, ctx: load_args.ctx, launcher, vision };
                     publish_status(&status_tx, &bcast, &last_status);
                     let _ = reply.send(Ok(port));
                 }

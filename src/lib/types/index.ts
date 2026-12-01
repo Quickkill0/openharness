@@ -362,7 +362,15 @@ export type EngineStatus =
 	| { phase: 'installing'; variant: string; pct: number; bytes: number; total: number; stage: string;
 	  }
 	| { phase: 'loading'; model_id: string; launcher: EngineKind }
-	| { phase: 'ready'; model_id: string; port: number; ctx: number; launcher: EngineKind }
+	| {
+			phase: 'ready';
+			model_id: string;
+			port: number;
+			ctx: number;
+			launcher: EngineKind;
+			/** Launched with a vision projector, so it reads images now. */
+			vision?: boolean;
+	  }
 	/** `launcher` is absent when no load was involved (an install failure). */
 	| { phase: 'failed'; error: string; launcher?: EngineKind };
 

@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
 
 use crate::error::AppError;
 
@@ -26,7 +25,7 @@ const VISION_EXTS: &[(&str, &str)] = &[
 /// Largest image file sent to the model (base64 grows it by a third).
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
-pub const NOT_VISION: &str = "The loaded model can't read images. Load a chat model whose repo includes a vision projector (an mmproj file), such as Gemma 3 or Qwen2.5-VL, and install the projector too.";
+pub const NOT_VISION: &str = "The loaded model can't read images. Load a chat model whose repo includes a vision projector (an mmproj file), such as Gemma 3 or Qwen2.5-VL, and install the projector too. If you installed the projector after loading the model, load it again.";
 
 fn mime_for(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -117,25 +116,6 @@ pub async fn message_content(text: &str, images: &[String], vision: bool) -> Val
     Value::Array(parts)
 }
 
-/// Whether the served model can read images: it has a paired projector and
-/// llama-server launched it (the native engine has no image encoder, so the
-/// projector is left off there).
-pub async fn model_reads_images(
-    pool: &SqlitePool,
-    model_id: &str,
-    launcher: crate::planner::EngineKind,
-) -> bool {
-    launcher_takes_images(launcher)
-        && matches!(
-            crate::models::registry::get_by_id(pool, model_id).await,
-            Ok(Some(m)) if m.caps.vision
-        )
-}
-
-fn launcher_takes_images(launcher: crate::planner::EngineKind) -> bool {
-    launcher != crate::planner::EngineKind::SsdStream
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -167,13 +147,6 @@ mod tests {
         let empty = write(root.path(), "e.jpg", b"");
         assert!(validate_image_in(root.path(), &empty).is_err());
         assert!(validate_image_in(root.path(), &root.path().join("missing.png").to_string_lossy()).is_err());
-    }
-
-    #[test]
-    fn only_llama_server_loads_take_images() {
-        use crate::planner::EngineKind;
-        assert!(launcher_takes_images(EngineKind::LlamaServer));
-        assert!(!launcher_takes_images(EngineKind::SsdStream));
     }
 
     #[tokio::test]

@@ -41,7 +41,8 @@ async fn native_real_process_from_plan_through_manager_health_logs_stop_and_refu
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     assert!(client.get(format!("http://127.0.0.1:{port}/health")).send().await.unwrap().status().is_success());
     let ready = engine.status().await;
-    assert!(matches!(ready, super::EngineStatus::Ready { launcher: planner::EngineKind::SsdStream, .. }));
+    // The native engine has no image encoder, so it never reports vision.
+    assert!(matches!(ready, super::EngineStatus::Ready { launcher: planner::EngineKind::SsdStream, vision: false, .. }));
     assert_eq!(serde_json::to_value(&ready).unwrap()["launcher"], "ssd_stream");
     let logs = engine.logs().await;
     assert!(logs.iter().filter(|l| l.contains("GET /health")).count() >= 2); // 503 then 200

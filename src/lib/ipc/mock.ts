@@ -113,6 +113,7 @@ const ENGINE_READY = {
 	port: 8732,
 	ctx: 8192,
 	launcher: 'llama_server',
+	vision: false,
 };
 
 /** Live llama-server state — mutated by load_model/unload (M16 W1). */
@@ -2263,7 +2264,10 @@ function commitTextLoad(
 	});
 	textPlan = plan ? { modelId, plan } : null;
 	tokensGenerated = 0;
-	setEngineState({ phase: 'ready', model_id: modelId, port: 8732, ctx, launcher: plan?.engine_kind ?? 'llama_server' });
+	const launcher = plan?.engine_kind ?? 'llama_server';
+	// Like the backend: vision follows the projector paired at load time.
+	const vision = launcher !== 'ssd_stream' && MODELS.find((m) => m.id === modelId)?.caps.vision === true;
+	setEngineState({ phase: 'ready', model_id: modelId, port: 8732, ctx, launcher, vision });
 	emitLedger();
 }
 
@@ -2695,12 +2699,11 @@ let convCounter = 0;
 
 /** Mirrors vision::NOT_VISION. */
 const MOCK_NOT_VISION =
-	"The loaded model can't read images. Load a chat model whose repo includes a vision projector (an mmproj file), such as Gemma 3 or Qwen2.5-VL, and install the projector too.";
+	"The loaded model can't read images. Load a chat model whose repo includes a vision projector (an mmproj file), such as Gemma 3 or Qwen2.5-VL, and install the projector too. If you installed the projector after loading the model, load it again.";
 
 /** Mirrors vision::model_reads_images: a paired projector, launched by llama-server. */
 function mockServedModelSeesImages(): boolean {
-	if (engineState.phase !== 'ready' || engineState.launcher === 'ssd_stream') return false;
-	return MODELS.find((m) => m.id === engineState.model_id)?.caps.vision === true;
+	return engineState.phase === 'ready' && engineState.vision === true;
 }
 
 let mockDescribeCancel: (() => void) | null = null;

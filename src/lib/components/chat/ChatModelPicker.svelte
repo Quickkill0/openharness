@@ -28,11 +28,9 @@
 	interface Props {
 		/** Reports the current model's display name (for the composer placeholder). */
 		oncurrent?: (name: string | null) => void;
-		/** Reports the current model itself (the composer reads its vision caps). */
-		onmodel?: (model: InstalledModel | null) => void;
 	}
 
-	let { oncurrent, onmodel }: Props = $props();
+	let { oncurrent }: Props = $props();
 
 	let open = $state(false);
 	let models = $state<InstalledModel[]>([]);
@@ -56,7 +54,6 @@
 
 	$effect(() => {
 		oncurrent?.(current?.display_name ?? null);
-		onmodel?.(current);
 	});
 
 	async function refresh() {

@@ -519,6 +519,8 @@ describe('vision mock backend', () => {
 			const loadText = fresh('load_model', { modelId: textOnly.id, force: true });
 			await vi.runAllTimersAsync();
 			await loadText;
+			// The running server reports whether it was launched with a projector.
+			expect(await fresh<{ vision?: boolean }>('engine_status')).toMatchObject({ phase: 'ready', vision: false });
 			await expect(
 				fresh('send_message', { convId: conversation.id, content: 'What is this?', images: ['C:\\a.png'] }),
 			).rejects.toThrow("can't read images");
@@ -532,6 +534,7 @@ describe('vision mock backend', () => {
 			const loadVision = fresh('load_model', { modelId: 'gemma-3-4b-it-q4_k_m', force: true });
 			await vi.runAllTimersAsync();
 			await loadVision;
+			expect(await fresh<{ vision?: boolean }>('engine_status')).toMatchObject({ phase: 'ready', vision: true });
 			await fresh('send_message', {
 				convId: conversation.id,
 				content: 'What is this?',
