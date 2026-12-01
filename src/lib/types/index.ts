@@ -184,6 +184,8 @@ export interface Runnability {
 	available: boolean;
 	/** Honest badge/tooltip copy. */
 	reason: string;
+	/** The repo holds only adapter (LoRA) weights; installs drop its task. Absent means false. */
+	adapter?: boolean;
 }
 
 /** One row to resolve — card-level signals plus optional layout sharpening. */
@@ -197,6 +199,8 @@ export interface RunnabilityQuery {
 	layout?: LayoutKind;
 	/** Detail pages only: the repo ships an mmproj vision projector. */
 	has_projector?: boolean;
+	/** Detail pages only: the repo ships adapter (LoRA) weight files. */
+	has_adapter_files?: boolean;
 }
 
 /** One curated pick — mirrors store::CuratedPick. */

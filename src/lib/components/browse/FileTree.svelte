@@ -24,6 +24,7 @@
 	import Icon from '$lib/components/shell/Icon.svelte';
 	import Spinner from '$lib/components/ui/Spinner.svelte';
 	import { isFileInstalled } from './installed';
+	import { isProjectorGguf } from './repo-files';
 	import type { HfFile, InstalledModel, QuantFit } from '$lib/types';
 
 	interface Props {
@@ -175,7 +176,7 @@
 			return n.includes('f16') ? 0 : n.includes('f32') ? 1 : 2;
 		};
 		return files
-			.filter((f) => f.path.toLowerCase().endsWith('.gguf') && isProjector(f.path) && !splitGgufPart(f.path))
+			.filter((f) => isProjectorGguf(f.path))
 			.sort((a, b) => rank(a) - rank(b))[0] ?? null;
 	});
 

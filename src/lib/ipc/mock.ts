@@ -3141,9 +3141,10 @@ function mockResolve(q: RunnabilityQuery): Runnability {
 		hint = 'safetensors';
 	}
 
-	// Mirrors store.rs is_adapter_repo / ADAPTER_REASON.
-	if (tags.some((t) => t === 'lora' || t.startsWith('base_model:adapter:'))) {
-		return { runnable: false, runtime: null, pipeline: null, available: false,
+	// Mirrors store.rs is_adapter_repo / ADAPTER_REASON: the tags count unless
+	// the repo ships GGUFs or its file list shows no adapter weights.
+	if (tags.some((t) => t === 'lora' || t.startsWith('base_model:adapter:')) && hint !== 'gguf' && q.has_adapter_files !== false) {
+		return { runnable: false, runtime: null, pipeline: null, available: false, adapter: true,
 			reason: "This is an adapter (LoRA) that changes a base model; OpenHarness can't load adapters, only complete models",
 		};
 	}
