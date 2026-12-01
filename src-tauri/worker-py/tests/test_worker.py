@@ -486,6 +486,37 @@ class ParseParamsTests(unittest.TestCase):
         self.assertEqual(d.parent.name, "companions")
         self.assertEqual(d.parent.parent.name, "models")
 
+    def test_text_to_image_diffusers_dir_loads_declared_class(self):
+        import json
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        import diffusers
+
+        from openharness_worker.pipelines import text_to_image as t2i
+
+        # A diffusers folder loads through DiffusionPipeline (the class its
+        # model_index.json names), never AutoPipelineForText2Image, whose
+        # import fails under the pinned transformers.
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "model_index.json").write_text(
+                json.dumps({"_class_name": "StableDiffusionXLPipeline"}), encoding="utf-8"
+            )
+            pipe = MagicMock()
+            with (
+                patch.object(t2i._runtime, "cuda_available", return_value=False),
+                patch.object(
+                    diffusers.DiffusionPipeline, "from_pretrained", return_value=pipe
+                ) as load,
+            ):
+                try:
+                    self.assertIs(t2i._load(tmp, "sdxl", offload=False), pipe)
+                finally:
+                    t2i._cache.clear()
+            load.assert_called_once()
+            self.assertEqual(load.call_args.args[0], str(Path(tmp)))
+            self.assertTrue(load.call_args.kwargs["local_files_only"])
+
     def test_strip_redundant_text_config(self):
         from openharness_worker.pipelines import text_to_image as t2i
 
@@ -1048,9 +1079,10 @@ class ImageEditTests(unittest.TestCase):
                 self.offload_calls += 1
 
         def sibling(name):
-            def from_pipe(cls, pipe):
+            def from_pipe(cls, pipe, **kwargs):
                 inst = cls()
                 inst.source = pipe
+                inst.from_pipe_kwargs = kwargs
                 made.append(inst)
                 return inst
 
@@ -1080,10 +1112,26 @@ class ImageEditTests(unittest.TestCase):
         self.assertEqual(mode, "img2img")
         self.assertEqual(type(chosen).__name__, "StableDiffusionXLImg2ImgPipeline")
         self.assertIs(chosen.source, pipe)
+        # Real from_pipe defaults torch_dtype to float32 and casts the shared
+        # modules; None keeps the loaded dtype.
+        self.assertEqual(chosen.from_pipe_kwargs, {"torch_dtype": None})
         # Second img2img call reuses the wrapper (no second from_pipe).
         again, _ = t2i._pipeline_for(pipe, True)
         self.assertIs(again, chosen)
         self.assertEqual(len(made), 1)
+
+    def test_pipeline_for_runs_declared_img2img_class_directly(self):
+        # SDXL Refiner's model_index.json declares the img2img class itself.
+        base_cls, made = self._fake_diffusers()
+        t2i = self.t2i
+        Refiner = type("StableDiffusionXLImg2ImgPipeline", (base_cls,), {})
+        pipe = Refiner()
+        t2i._remember(("k",), pipe, offload=False)
+
+        self.assertEqual(t2i._pipeline_for(pipe, True), (pipe, "img2img"))
+        self.assertEqual(made, [])
+        with self.assertRaisesRegex(ValueError, "needs a starting image"):
+            t2i._pipeline_for(pipe, False)
 
     def test_pipeline_for_reinstalls_offload_hooks_on_switch(self):
         base_cls, _ = self._fake_diffusers()
