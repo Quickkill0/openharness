@@ -205,6 +205,24 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                 available: true,
                 reason: "Runs on llama.cpp (embeddings)".into(),
             },
+            // Vision chat GGUFs: llama.cpp reads images through the repo's
+            // mmproj projector, which the Store downloads alongside.
+            "image-text-to-text" => Runnability {
+                runnable: true,
+                runtime: Some(Runtime::LlamaCpp),
+                pipeline: None,
+                available: true,
+                reason: "Runs on llama.cpp (reads images with its vision projector)".into(),
+            },
+            // Qwen3-TTS talker GGUFs run on the qwentts.cpp sidecar, not
+            // llama.cpp or the worker.
+            "text-to-speech" if is_qwen_tts_repo(q) => Runnability {
+                runnable: true,
+                runtime: None,
+                pipeline: None,
+                available: true,
+                reason: "Runs on the Qwen3-TTS engine".into(),
+            },
             "text-to-image" | "image-to-image" if is_qwen_image_repo(q) => Runnability {
                 runnable: false,
                 runtime: None,
@@ -612,6 +630,43 @@ mod tests {
         );
         assert!(r.runnable);
         assert_eq!(r.runtime, Some(Runtime::LlamaCpp));
+    }
+
+    #[test]
+    fn gguf_vision_chat_runs_on_llama_cpp() {
+        // HF tags vision chat quants (Gemma 3, Qwen2.5-VL) image-text-to-text.
+        let r = resolve(
+            &q("ggml-org/gemma-3-4b-it-GGUF", Some("image-text-to-text"), None, &["gguf"], None),
+            &static_pipelines(),
+        );
+        assert!(r.runnable);
+        assert_eq!(r.runtime, Some(Runtime::LlamaCpp));
+    }
+
+    #[test]
+    fn qwen_tts_gguf_runs_but_other_tts_gguf_does_not() {
+        let r = resolve(
+            &q("Serveurperso/Qwen3-TTS-GGUF", Some("text-to-speech"), Some("gguf"), &[], None),
+            &static_pipelines(),
+        );
+        assert!(r.runnable);
+        assert_eq!(r.runtime, None);
+        let other = resolve(
+            &q("OuteAI/OuteTTS-0.3-1B-GGUF", Some("text-to-speech"), Some("gguf"), &[], None),
+            &static_pipelines(),
+        );
+        assert!(!other.runnable);
+    }
+
+    #[test]
+    fn diffusers_text_to_image_runs_on_the_worker() {
+        // The card-level verdict for the curated SDXL Turbo pick, as HF sends it.
+        let r = resolve(
+            &q("stabilityai/sdxl-turbo", Some("text-to-image"), Some("diffusers"), &["diffusers"], None),
+            &static_pipelines(),
+        );
+        assert!(r.runnable);
+        assert_eq!(r.pipeline.as_deref(), Some("text_to_image"));
     }
 
     #[test]

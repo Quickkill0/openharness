@@ -3142,9 +3142,13 @@ function mockResolve(q: RunnabilityQuery): Runnability {
 	}
 
 	if (hint === 'gguf') {
-		if (['text-generation', '', 'feature-extraction', 'sentence-similarity'].includes(task)) {
+		if (['text-generation', '', 'feature-extraction', 'sentence-similarity', 'image-text-to-text'].includes(task)) {
 			return { runnable: true, runtime: 'llama-cpp', pipeline: null, available: true, reason: 'Runs on llama.cpp',
 			};
+		}
+		// Mirrors store.rs: Qwen3-TTS talker GGUFs run on the qwentts.cpp sidecar.
+		if (task === 'text-to-speech' && /qwen3?tts/.test(repo.replace(/[^a-z0-9]/g, ''))) {
+			return { runnable: true, runtime: null, pipeline: null, available: true, reason: 'Runs on the Qwen3-TTS engine' };
 		}
 		// Mirrors store.rs is_qwen_image_repo / QWEN_IMAGE_GGUF_REASON.
 		const qwenVersion = /qwenimage(\d*)/.exec(repo.replace(/[^a-z0-9]/g, ''))?.[1];
