@@ -15,7 +15,7 @@
 	import Spinner from '$lib/components/ui/Spinner.svelte';
 	import FileTree from './FileTree.svelte';
 	import { isRepoInstallComplete } from './installed';
-	import { isAdapterFile, isProjectorGguf } from './repo-files';
+	import { isProjectorGguf } from './repo-files';
 	import RunnableBadge from './RunnableBadge.svelte';
 	import { taskLabel } from './task-meta';
 	import FitBadge from '$lib/components/engine/FitBadge.svelte';
@@ -269,7 +269,6 @@
 				tags: card.tags,
 				layout: details.layout.kind,
 				has_projector: hasProjector,
-				has_adapter_files: details.siblings.some((f) => isAdapterFile(f.path)),
 			},
 		])
 			.then((v) => (sharpVerdict = v[0] ?? null))
@@ -330,10 +329,10 @@
 				revision: 'main',
 				files: repoSubset,
 				format: repoFormat,
-				// Installed folders route to Studio by task alone, so an adapter
-				// repo is saved without one. Other models keep theirs, so the
-				// installed-model view can still say what the model is.
-				task: verdict?.adapter ? null : (details.card.pipeline_tag ?? null),
+				// Installed folders route to Studio by task alone, so a repo the
+				// Store says won't run (an adapter, a Transformers Whisper) is
+				// saved without one rather than landing in a Studio picker.
+				task: verdict && !verdict.runnable ? null : (details.card.pipeline_tag ?? null),
 			});
 			// Member jobs are created backend-side — refresh the store so the
 			// drawer shows the whole group immediately.

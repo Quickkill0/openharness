@@ -23,7 +23,7 @@ pub enum Runtime {
     Worker,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Runnability {
     pub runnable: bool,
     pub runtime: Option<Runtime>,
@@ -34,9 +34,6 @@ pub struct Runnability {
     pub available: bool,
     /// Honest badge/tooltip copy.
     pub reason: String,
-    /// The repo holds only adapter (LoRA) weights. A folder install of it is
-    /// saved without a task so Studio doesn't offer it as a model.
-    pub adapter: bool,
 }
 
 /// One search-result row (or detail pane) to resolve. Card-level fields are
@@ -59,11 +56,6 @@ pub struct RunnabilityQuery {
     /// None on list rows, where the file list isn't known.
     #[serde(default)]
     pub has_projector: Option<bool>,
-    /// Detail pages only: whether the repo ships adapter weight files
-    /// (`adapter_config.json`, `adapter_model.*`, `*lora*.safetensors`).
-    /// None on list rows.
-    #[serde(default)]
-    pub has_adapter_files: Option<bool>,
 }
 
 /// Model-format hint derived from layout (exact) or card signals (guess).
@@ -195,16 +187,12 @@ pub fn static_pipelines() -> Vec<PipelineCapability> {
 }
 
 /// LoRA / PEFT adapter repos: weights that patch a base model, not a model on
-/// their own. HF marks them with a `lora` tag or a `base_model:adapter:` tag,
-/// but fine-tunes often keep those tags while also shipping complete weights,
-/// so the tags only count when nothing says otherwise: GGUF files are complete
-/// models, and a detail page that sees no adapter files clears the tag.
-fn is_adapter_repo(q: &RunnabilityQuery, hint: FormatHint) -> bool {
-    let tagged = q.tags.iter().any(|t| {
+/// their own. HF marks them with a `lora` tag or a `base_model:adapter:` tag.
+fn is_adapter_repo(q: &RunnabilityQuery) -> bool {
+    q.tags.iter().any(|t| {
         let t = t.to_ascii_lowercase();
         t == "lora" || t.starts_with("base_model:adapter:")
-    });
-    tagged && hint != FormatHint::Gguf && q.has_adapter_files != Some(false)
+    })
 }
 
 pub const ADAPTER_REASON: &str =
@@ -215,11 +203,13 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
     let hint = format_hint(q);
     let task = q.task.as_deref().unwrap_or("");
 
-    if is_adapter_repo(q, hint) {
+    if is_adapter_repo(q) {
         return Runnability {
+            runnable: false,
+            runtime: None,
+            pipeline: None,
+            available: false,
             reason: ADAPTER_REASON.into(),
-            adapter: true,
-            ..Default::default()
         };
     }
 
@@ -233,7 +223,6 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                 pipeline: None,
                 available: true,
                 reason: "Runs on llama.cpp".into(),
-                ..Default::default()
             },
             "feature-extraction" | "sentence-similarity" => Runnability {
                 runnable: true,
@@ -241,7 +230,6 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                 pipeline: None,
                 available: true,
                 reason: "Runs on llama.cpp (embeddings)".into(),
-                ..Default::default()
             },
             // Vision chat GGUFs: llama.cpp reads images through the repo's
             // mmproj projector, which the Store downloads alongside. Only the
@@ -259,7 +247,6 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                     None => "Runs on llama.cpp",
                 }
                 .into(),
-                ..Default::default()
             },
             // Qwen3-TTS talker GGUFs run on the qwentts.cpp sidecar, not
             // llama.cpp or the worker.
@@ -269,7 +256,6 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                 pipeline: None,
                 available: true,
                 reason: "Runs on the Qwen3-TTS engine".into(),
-                ..Default::default()
             },
             "text-to-image" | "image-to-image" if is_qwen_image_repo(q) => Runnability {
                 runnable: false,
@@ -277,7 +263,6 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                 pipeline: Some("text_to_image".into()),
                 available: false,
                 reason: QWEN_IMAGE_GGUF_REASON.into(),
-                ..Default::default()
             },
             other => Runnability {
                 runnable: false,
@@ -285,7 +270,6 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                 pipeline: None,
                 available: false,
                 reason: format!("GGUF {other} models aren't supported by the local runtime"),
-                ..Default::default()
             },
         };
     }
@@ -301,7 +285,6 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
             pipeline: None,
             available: false,
             reason: QWEN_TTS_SAFETENSORS_REASON.into(),
-            ..Default::default()
         };
     }
 
@@ -324,7 +307,6 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                             pipeline.replace('_', "-")
                         )
                     },
-                    ..Default::default()
                 };
             }
             (Some(_), _) => {
@@ -334,7 +316,6 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
                     pipeline: Some(pipeline.to_string()),
                     available: false,
                     reason: "Model format not supported by the local pipeline".into(),
-                    ..Default::default()
                 };
             }
             _ => {}
@@ -351,7 +332,6 @@ pub fn resolve(q: &RunnabilityQuery, pipelines: &[PipelineCapability]) -> Runnab
         } else {
             format!("No local runtime for {task}")
         },
-        ..Default::default()
     }
 }
 
@@ -674,7 +654,6 @@ mod tests {
             tags: tags.iter().map(|s| s.to_string()).collect(),
             layout,
             has_projector: None,
-            has_adapter_files: None,
         }
     }
 
@@ -738,7 +717,6 @@ mod tests {
             &static_pipelines(),
         );
         assert!(!r.runnable);
-        assert!(r.adapter);
         assert_eq!(r.reason, ADAPTER_REASON);
         // The adapter tag alone is enough (some cards omit the bare `lora`).
         let r = resolve(
@@ -752,6 +730,19 @@ mod tests {
             &static_pipelines(),
         );
         assert!(!r.runnable);
+        // A LoRA shipped as GGUF still needs its base model.
+        let r = resolve(
+            &q(
+                "AtomicChat/Ternary-Bonsai-2.5-27B-Uncensored-LoRA-GGUF",
+                Some("text-generation"),
+                None,
+                &["gguf", "lora", "base_model:adapter:someone/base"],
+                Some(LayoutKind::Gguf),
+            ),
+            &static_pipelines(),
+        );
+        assert!(!r.runnable);
+        assert_eq!(r.reason, ADAPTER_REASON);
         // A quantized base model is not an adapter.
         let r = resolve(
             &q(
@@ -764,40 +755,6 @@ mod tests {
             &static_pipelines(),
         );
         assert!(r.runnable);
-        assert!(!r.adapter);
-
-        // Chun121/Qwen3-4B-RPG-Roleplay-V2 keeps its adapter tags but ships
-        // complete GGUFs: the GGUF files win over the tags.
-        let r = resolve(
-            &q(
-                "Chun121/Qwen3-4B-RPG-Roleplay-V2",
-                Some("text-generation"),
-                None,
-                &["gguf", "lora", "base_model:adapter:Qwen/Qwen3-4B"],
-                Some(LayoutKind::Gguf),
-            ),
-            &static_pipelines(),
-        );
-        assert!(r.runnable);
-        assert!(!r.adapter);
-
-        // A tagged safetensors repo whose files hold no adapter weights is a
-        // complete model; with adapter files it stays download-only.
-        let mut full = q(
-            "someone/merged-sdxl",
-            Some("text-to-image"),
-            Some("diffusers"),
-            &["lora", "base_model:adapter:stabilityai/sdxl-turbo"],
-            Some(LayoutKind::DiffusersDir),
-        );
-        full.has_adapter_files = Some(false);
-        let r = resolve(&full, &static_pipelines());
-        assert!(r.runnable);
-        assert!(!r.adapter);
-        full.has_adapter_files = Some(true);
-        let r = resolve(&full, &static_pipelines());
-        assert!(!r.runnable);
-        assert!(r.adapter);
     }
 
     #[test]
