@@ -384,17 +384,15 @@ def _load(model: str, arch: str, offload: bool, gguf: bool = False, companion_ar
             kwargs["torch_dtype"] = torch.bfloat16 if _runtime.cuda_available() else dtype
             kwargs["text_encoder"] = _qwen_text_encoder(str(path), kwargs["torch_dtype"])
         if dir_class in _EDIT_PIPELINES:
-            # Edit models (Kontext, Qwen-Image-Edit) aren't text-to-image
-            # pipelines, so the auto-pipeline mapping refuses them; load the
-            # class their model_index.json names.
-            from diffusers import DiffusionPipeline
-
             kwargs["torch_dtype"] = torch.bfloat16 if _runtime.cuda_available() else dtype
-            pipe = DiffusionPipeline.from_pretrained(str(path), **kwargs)
-        else:
-            from diffusers import AutoPipelineForText2Image
+        # Load the class the folder's model_index.json names. Not
+        # AutoPipelineForText2Image: in diffusers 0.38 importing it imports
+        # every pipeline it maps, and NucleusMoE-Image needs a transformers
+        # newer than the 4.51.3 VibeVoice pins, so the import fails for all
+        # models.
+        from diffusers import DiffusionPipeline
 
-            pipe = AutoPipelineForText2Image.from_pretrained(str(path), **kwargs)
+        pipe = DiffusionPipeline.from_pretrained(str(path), **kwargs)
     else:
         if arch == "sdxl":
             from diffusers import StableDiffusionXLPipeline as Cls
@@ -450,7 +448,10 @@ def _pipeline_for(pipe, has_image: bool):
         if target not in derived:
             import diffusers
 
-            derived[target] = getattr(diffusers, target).from_pipe(pipe)
+            # torch_dtype=None: from_pipe defaults to float32 and casts the
+            # shared modules in place, which doubles an fp16 model's memory
+            # and leaves the base pipeline in fp32 too.
+            derived[target] = getattr(diffusers, target).from_pipe(pipe, torch_dtype=None)
         chosen, mode = derived[target], "img2img"
     if _cache.get("offload") and _cache.get("hooked") is not chosen:
         chosen.enable_model_cpu_offload()
