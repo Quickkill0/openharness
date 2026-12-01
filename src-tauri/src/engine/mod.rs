@@ -40,12 +40,14 @@ impl EngineVariant {
     }
 }
 
-/// Pure detection: caller probes GPU and passes whether CUDA 12+ is usable.
-pub fn detect_variant(has_cuda_12_plus: bool) -> EngineVariant {
-    if has_cuda_12_plus {
-        EngineVariant::CudaV12_4
-    } else {
-        EngineVariant::Cpu
+/// Pure detection from the driver's CUDA version (major, minor), or None when
+/// no NVIDIA GPU is usable. The CUDA 12.4 build needs a driver that runs CUDA
+/// 12.4 or newer: older 12.x drivers can't JIT the build's PTX kernels for
+/// cards it has no native code for. Newer drivers (13.x) run 12.4 builds.
+pub fn detect_variant(driver_cuda: Option<(u32, u32)>) -> EngineVariant {
+    match driver_cuda {
+        Some(v) if v >= (12, 4) => EngineVariant::CudaV12_4,
+        _ => EngineVariant::Cpu,
     }
 }
 
@@ -56,12 +58,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detect_cuda_when_supported() {
-        assert_eq!(detect_variant(true), EngineVariant::CudaV12_4);
+    fn detect_cuda_when_driver_runs_12_4() {
+        assert_eq!(detect_variant(Some((12, 4))), EngineVariant::CudaV12_4);
+        assert_eq!(detect_variant(Some((12, 8))), EngineVariant::CudaV12_4);
+        assert_eq!(detect_variant(Some((13, 0))), EngineVariant::CudaV12_4);
     }
 
     #[test]
-    fn detect_cpu_when_no_cuda() {
-        assert_eq!(detect_variant(false), EngineVariant::Cpu);
+    fn detect_cpu_when_driver_too_old_or_no_gpu() {
+        assert_eq!(detect_variant(Some((12, 2))), EngineVariant::Cpu);
+        assert_eq!(detect_variant(Some((11, 8))), EngineVariant::Cpu);
+        assert_eq!(detect_variant(None), EngineVariant::Cpu);
     }
 }

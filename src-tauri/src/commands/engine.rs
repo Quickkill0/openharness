@@ -92,11 +92,13 @@ pub async fn engine_install(
         Some(v) => v,
         None => {
             let status = state.gpu.status().await;
-            // CUDA-12-built binaries are forward-compatible with CUDA 13+ drivers.
-            // We pin the build at 12.4 in v1; M4 tracked debt covers a multi-CUDA picker.
-            let has_cuda_12 =
-                matches!(&status, GpuStatus::Available(m) if m.cuda_major >= 12);
-            detect_variant(has_cuda_12)
+            // We pin the build at CUDA 12.4 in v1; M4 tracked debt covers a
+            // multi-CUDA picker.
+            let driver_cuda = match &status {
+                GpuStatus::Available(m) => Some((m.cuda_major, m.cuda_minor)),
+                _ => None,
+            };
+            detect_variant(driver_cuda)
         }
     };
     let row = state.engine.install(v).await?;

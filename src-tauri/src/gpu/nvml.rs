@@ -11,8 +11,10 @@ use nvml_wrapper::{Nvml, error::NvmlError};
 pub struct GpuSample {
     pub name: String,
     pub driver_version: String,
-    /// CUDA compute capability: (major, minor)
-    pub cuda_capability: (u32, u32),
+    /// Highest CUDA version the installed driver supports: (major, minor),
+    /// e.g. (12, 4). Not the card's compute capability (8.9 on an RTX 4090):
+    /// the engine installer compares this against the CUDA build it fetches.
+    pub cuda_driver_version: (u32, u32),
     pub vram_total_mb: u64,
     pub vram_used_mb: u64,
     pub vram_free_mb: u64,
@@ -88,9 +90,9 @@ impl GpuProbe for NvmlProbe {
 
         let name = device.name().map_err(nvml_err)?;
         let driver_version = nvml.sys_driver_version().map_err(nvml_err)?;
-        let cuda_capability = device
-            .cuda_compute_capability()
-            .map(|c| (c.major as u32, c.minor as u32))
+        let cuda_driver_version = nvml
+            .sys_cuda_driver_version()
+            .map(split_cuda_version)
             .map_err(nvml_err)?;
         let mem = device.memory_info().map_err(nvml_err)?;
 
@@ -99,7 +101,7 @@ impl GpuProbe for NvmlProbe {
         Ok(GpuSample {
             name,
             driver_version,
-            cuda_capability,
+            cuda_driver_version,
             vram_total_mb: bytes_to_mb(mem.total),
             vram_used_mb: bytes_to_mb(mem.used),
             vram_free_mb: bytes_to_mb(mem.free),
@@ -123,6 +125,13 @@ impl GpuProbe for NvmlProbe {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// NVML encodes the driver's CUDA version as `1000 * major + 10 * minor`
+/// (12040 is CUDA 12.4).
+fn split_cuda_version(v: i32) -> (u32, u32) {
+    let v = v.max(0) as u32;
+    (v / 1000, (v % 1000) / 10)
+}
+
 fn nvml_err(e: NvmlError) -> GpuError {
     // Treat "library not found" / "driver not loaded" variants as NoDriver so
     // callers get the clean fallback path without needing to inspect strings.
@@ -131,5 +140,18 @@ fn nvml_err(e: NvmlError) -> GpuError {
         | NvmlError::LibloadingError(_)
         | NvmlError::NoPermission => GpuError::NoDriver,
         other => GpuError::Nvml(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_cuda_version;
+
+    #[test]
+    fn splits_nvml_cuda_driver_version() {
+        assert_eq!(split_cuda_version(12040), (12, 4));
+        assert_eq!(split_cuda_version(13000), (13, 0));
+        assert_eq!(split_cuda_version(11080), (11, 8));
+        assert_eq!(split_cuda_version(-1), (0, 0));
     }
 }
