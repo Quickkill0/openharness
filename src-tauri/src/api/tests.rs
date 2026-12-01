@@ -940,9 +940,9 @@ async fn cancelled_jit_with_expired_model_and_queued_idle_keeps_controls_respons
             settings.bind = BindAddress::ThisPc;
             rig.api.update(settings).await.unwrap();
         }
-        // While stopped, hold the same wildcard address/port so a parallel test
-        // cannot be handed it before the re-enable below (issue #1). Binding it
-        // also proves Stop released the socket.
+        // While stopped, hold the same wildcard address/port to narrow the window
+        // in which a parallel test can be handed it before the re-enable below
+        // (issue #1). Only the instants before this bind and after the drop stay open.
         let mut held = if rebind {
             None
         } else {
@@ -950,7 +950,7 @@ async fn cancelled_jit_with_expired_model_and_queued_idle_keeps_controls_respons
             rig.api.set_enabled(false).await.unwrap();
             Some(
                 std::net::TcpListener::bind((BindAddress::HomeNetwork.ip(), port))
-                    .expect("Stop released the API port"),
+                    .expect("reserve the stopped API port (still bound, or taken by a parallel test)"),
             )
         };
         assert!(waiting.await.unwrap().is_err());
