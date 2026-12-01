@@ -134,7 +134,7 @@
 		}
 	}
 
-	const CANT_ATTACH = "The loaded model can't read images. Load a vision model (a chat model with its mmproj file) to attach them; if you just installed the mmproj, load the model again.";
+	const CANT_ATTACH = "The loaded model can't read images. Load a vision model (a chat model with its mmproj file) to attach them; if you just installed its mmproj, pick the model again to reload it.";
 
 	function handlePaste(e: ClipboardEvent) {
 		const files = imageFilesFrom(e.clipboardData);

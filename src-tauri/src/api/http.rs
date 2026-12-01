@@ -233,7 +233,7 @@ async fn handle_request(
         return Err((
             ApiError::new(
                 StatusCode::BAD_REQUEST,
-                "Images must be sent inline as base64 data: URLs",
+                "Images, audio and video must be sent inline as base64 data, not URLs",
                 "remote_media_unsupported",
             ),
             record,
@@ -421,30 +421,56 @@ impl UsageScanner {
     }
 }
 
-/// Whether the body names an image by anything but an inline `data:` URL.
-/// llama-server fetches remote media itself (following redirects), so with a
-/// vision model loaded a network client could make this PC reach hosts only
-/// it can see.
+/// The content-part types llama-server (b12182) loads media from, wherever an
+/// OAI content array appears (chat messages, completion and embedding inputs).
+/// Its `oaicompat_content_load_media` reads `image_url.url`, and `data`, else
+/// `url`, of `input_audio` / `input_video` / `video_url`.
+const MEDIA_PART_TYPES: [&str; 4] = ["image_url", "input_audio", "input_video", "video_url"];
+
+/// Whether a media content part names its media by anything but inline data
+/// (a `data:` URL or bare base64). llama-server fetches `http…` media itself,
+/// following redirects, so with a multimodal model loaded a network client
+/// could make this PC reach hosts only it can see. Only objects whose `type`
+/// is a media part are checked, so a JSON schema or tool definition that
+/// merely has an `image_url` property is left alone.
 fn has_remote_media(v: &Value) -> bool {
     match v {
-        Value::Object(map) => map.iter().any(|(k, v)| {
-            (k == "image_url" && !media_url(v).is_some_and(is_data_url)) || has_remote_media(v)
-        }),
+        Value::Object(map) => {
+            let media_type = map
+                .get("type")
+                .and_then(Value::as_str)
+                .filter(|t| MEDIA_PART_TYPES.contains(t));
+            if let Some(t) = media_type {
+                if !media_part_is_inline(map.get(t)) {
+                    return true;
+                }
+            }
+            map.values().any(has_remote_media)
+        }
         Value::Array(items) => items.iter().any(has_remote_media),
         _ => false,
     }
 }
 
-fn media_url(v: &Value) -> Option<&str> {
-    match v {
-        Value::String(s) => Some(s),
-        Value::Object(m) => m.get("url").and_then(Value::as_str),
-        _ => None,
-    }
+/// Every source string llama-server might read from the part's payload must
+/// be inline, and there must be at least one; a malformed part is refused
+/// rather than guessed at.
+fn media_part_is_inline(payload: Option<&Value>) -> bool {
+    let sources: Vec<&str> = match payload {
+        Some(Value::String(s)) => vec![s.as_str()],
+        Some(Value::Object(m)) => ["url", "data"]
+            .iter()
+            .filter_map(|k| m.get(*k).and_then(Value::as_str))
+            .collect(),
+        _ => Vec::new(),
+    };
+    !sources.is_empty() && sources.into_iter().all(is_inline_media)
 }
 
-fn is_data_url(u: &str) -> bool {
-    u.trim_start().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+/// A `data:` URL, or bare base64 (which never contains a `:`, so no scheme).
+fn is_inline_media(u: &str) -> bool {
+    let u = u.trim_start();
+    u.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) || !u.contains(':')
 }
 
 #[cfg(test)]
@@ -463,5 +489,37 @@ mod media_tests {
         assert!(has_remote_media(&msg(json!({ "type": "image_url", "image_url": { "url": "file:///C:/secret.png" } }))));
         // A malformed part is refused rather than guessed at.
         assert!(has_remote_media(&msg(json!({ "type": "image_url", "image_url": { "href": "http://x" } }))));
+    }
+
+    #[test]
+    fn audio_and_video_parts_must_be_inline_too() {
+        let msg = |part: serde_json::Value| json!({ "model": "m", "messages": [{ "role": "user", "content": [part] }] });
+        // OpenAI's input_audio carries bare base64 with no data: prefix.
+        assert!(!has_remote_media(&msg(json!({ "type": "input_audio", "input_audio": { "data": "UklGRiQ=", "format": "wav" } }))));
+        assert!(!has_remote_media(&msg(json!({ "type": "video_url", "video_url": { "url": "data:video/mp4;base64,AAAA" } }))));
+        assert!(has_remote_media(&msg(json!({ "type": "input_audio", "input_audio": { "url": "http://10.0.0.1/a.wav" } }))));
+        assert!(has_remote_media(&msg(json!({ "type": "video_url", "video_url": { "url": "https://example.com/v.mp4" } }))));
+        assert!(has_remote_media(&msg(json!({ "type": "input_video", "input_video": { "data": "http://10.0.0.1/v.mp4" } }))));
+        // Both sources are checked: llama falls back to url when data isn't a string.
+        assert!(has_remote_media(&msg(json!({ "type": "input_audio", "input_audio": { "data": 1, "url": "http://x/a.wav" } }))));
+        // Embedding inputs can carry OAI content arrays as well.
+        assert!(has_remote_media(&json!({ "input": [{ "content": [{ "type": "image_url", "image_url": { "url": "http://x/a.png" } }] }] })));
+    }
+
+    #[test]
+    fn schemas_that_mention_image_url_are_not_media() {
+        let body = json!({
+            "model": "m",
+            "messages": [{ "role": "user", "content": "Return a link" }],
+            "response_format": { "type": "json_schema", "json_schema": { "name": "pic", "schema": {
+                "type": "object",
+                "properties": { "image_url": { "type": "string" }, "video_url": { "type": "string", "format": "uri" } },
+                "required": ["image_url"]
+            } } },
+            "tools": [{ "type": "function", "function": { "name": "fetch", "parameters": {
+                "type": "object", "properties": { "image_url": { "type": "string", "description": "http://example.com/a.png" } }
+            } } }]
+        });
+        assert!(!has_remote_media(&body));
     }
 }
