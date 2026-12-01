@@ -951,27 +951,6 @@ async fn cancelled_jit_with_expired_model_and_queued_idle_keeps_controls_respons
         .await;
         assert_eq!(rig.backend.unload_finished.load(Ordering::SeqCst), 0);
         tokio::time::resume();
-        if !rebind {
-            // DIAGNOSTIC (temporary, issue #1): how long until the port frees.
-            let port: u16 = rig.url.rsplit(':').next().unwrap().parse().unwrap();
-            eprintln!("[diag] running={:?}", rig.api.status().await.unwrap().running);
-            let started = std::time::Instant::now();
-            for attempt in 0..80 {
-                let any = std::net::TcpListener::bind(("0.0.0.0", port));
-                let lo = std::net::TcpListener::bind(("127.0.0.1", port));
-                eprintln!(
-                    "[diag] attempt {attempt} at {:?}: 0.0.0.0 {:?} / 127.0.0.1 {:?}",
-                    started.elapsed(),
-                    any.as_ref().map(|_| ()).map_err(|e| e.raw_os_error()),
-                    lo.as_ref().map(|_| ()).map_err(|e| e.raw_os_error()),
-                );
-                if any.is_ok() {
-                    break;
-                }
-                drop((any, lo));
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        }
         tokio::time::timeout(Duration::from_secs(1), async {
             if !rebind {
                 rig.api.set_enabled(true).await.unwrap();

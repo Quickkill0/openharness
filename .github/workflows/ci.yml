@@ -62,14 +62,6 @@ jobs:
           SQLX_OFFLINE: "true"
         run: cargo check --all-targets
 
-      # DIAGNOSTIC (temporary, issue #1): the re-enable test on its own.
-      - name: "DIAG: re-enable test alone"
-        working-directory: src-tauri
-        continue-on-error: true
-        env:
-          SQLX_OFFLINE: "true"
-        run: cargo test --lib api::tests::cancelled_jit_with_expired_model_and_queued_idle_keeps_controls_responsive -- --exact --test-threads=1 --nocapture
-
       - name: Rust unit and integration tests
         working-directory: src-tauri
         env:
