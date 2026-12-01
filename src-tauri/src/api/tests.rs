@@ -939,9 +939,20 @@ async fn cancelled_jit_with_expired_model_and_queued_idle_keeps_controls_respons
             let mut settings = rig.api.status().await.unwrap().settings;
             settings.bind = BindAddress::ThisPc;
             rig.api.update(settings).await.unwrap();
-        } else {
-            rig.api.set_enabled(false).await.unwrap();
         }
+        // While stopped, hold the same wildcard address/port so a parallel test
+        // cannot be handed it before the re-enable below (issue #1). Binding it
+        // also proves Stop released the socket.
+        let mut held = if rebind {
+            None
+        } else {
+            let port = rig.api.status().await.unwrap().settings.port;
+            rig.api.set_enabled(false).await.unwrap();
+            Some(
+                std::net::TcpListener::bind((BindAddress::HomeNetwork.ip(), port))
+                    .expect("Stop released the API port"),
+            )
+        };
         assert!(waiting.await.unwrap().is_err());
         // Advance beyond the next interval boundary (including timer-wheel rounding).
         tokio::time::advance(Duration::from_secs(2)).await;
@@ -953,6 +964,7 @@ async fn cancelled_jit_with_expired_model_and_queued_idle_keeps_controls_respons
         tokio::time::resume();
         tokio::time::timeout(Duration::from_secs(1), async {
             if !rebind {
+                drop(held.take());
                 rig.api.set_enabled(true).await.unwrap();
             }
             assert!(rig.api.status().await.unwrap().running);
