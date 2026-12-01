@@ -2,7 +2,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::State;
 
-use crate::chat::ChatEvent;
+use crate::chat::{ChatEvent, DescribeEvent};
 use crate::chat::persistence as persist;
 use crate::chat::settings::{self as conv_settings, ConversationSettings};
 use crate::chat::transcript::MessageRecord;
@@ -26,6 +26,9 @@ pub struct MessageDto {
     pub completion_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
+    /// Images attached to a user message (absolute asset paths).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 impl From<MessageRecord> for MessageDto {
@@ -42,6 +45,7 @@ impl From<MessageRecord> for MessageDto {
             prompt_tokens,
             completion_tokens,
             finish_reason: m.finish_reason,
+            images: m.images,
         }
     }
 }
@@ -80,14 +84,35 @@ pub async fn delete_conversation(
     Ok(persist::delete_conversation(&state.db, &id).await?)
 }
 
-/// Send a message to the active conversation — triggers streaming.
+/// Send a message to the active conversation — triggers streaming. `images`
+/// are files under the assets dir (see `save_image_input`); the loaded model
+/// must have a vision projector to take them.
 #[tauri::command]
 pub async fn send_message(
     conv_id: String,
     content: String,
+    images: Option<Vec<String>>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    Ok(state.chat.send_message(conv_id, content).await?)
+    Ok(state.chat.send_message(conv_id, content, images.unwrap_or_default()).await?)
+}
+
+/// Describe one image with the loaded vision model (Studio → Describe).
+/// Streams `DescribeEvent`s to `channel` and resolves with the full text.
+#[tauri::command]
+pub async fn describe_image(
+    image: String,
+    prompt: Option<String>,
+    channel: Channel<DescribeEvent>,
+    state: State<'_, AppState>,
+) -> Result<String, AppError> {
+    state.chat.describe(image, prompt.unwrap_or_default(), channel).await
+}
+
+/// Stop the running Describe; it resolves with the text so far.
+#[tauri::command]
+pub fn cancel_describe(state: State<'_, AppState>) {
+    state.chat.cancel_describe();
 }
 
 /// Cancel an in-flight stream for a conversation.

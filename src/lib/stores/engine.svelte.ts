@@ -48,6 +48,8 @@ export const engineStore = {
 	get status() { return _status; },
 	get phase() { return _status.phase; },
 	get isReady() { return _status.phase === 'ready'; },
+	/** The running server was launched with a vision projector, so it reads images. */
+	get readsImages() { return _status.phase === 'ready' && _status.vision === true; },
 	get isInstalling() { return _status.phase === 'installing'; },
 	/** True when an engine is persisted in the catalog — independent of whether a model is loaded. */
 	get installed() { return _activeEngine !== null; },

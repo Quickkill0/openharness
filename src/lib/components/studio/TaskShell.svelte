@@ -5,6 +5,9 @@
 	 * footer) and the result canvas on the right: a dotted stage that shows the
 	 * idle hint, the running job card or the finished result, with the
 	 * recent-generations strip underneath.
+	 *
+	 * A page that isn't a worker job (Describe streams from the loaded chat
+	 * model) passes no `task` and renders its own `stage` instead.
 	 */
 	import type { Snippet } from 'svelte';
 	import TaskError from './TaskError.svelte';
@@ -16,7 +19,8 @@
 	import type { Asset, GenerationTask } from '$lib/types';
 
 	interface Props {
-		task: GenerationTask;
+		/** The worker job this page runs; omit it and pass `stage` for other pages. */
+		task?: GenerationTask;
 		/** Library source-task ids for the recent strip (defaults to [task]). */
 		assetTasks?: string[];
 		/** Restore a recent asset's prompt/params into the form ("remix"). */
@@ -26,16 +30,18 @@
 		/** The primary action, pinned to the form pane's footer. */
 		action: Snippet;
 		/** Renders the finished result inside the stage. */
-		resultView: Snippet<[TaskResult]>;
+		resultView?: Snippet<[TaskResult]>;
 		/** Idle-stage hint. */
-		empty: Snippet;
+		empty?: Snippet;
+		/** Replaces the job/result/idle stage content (pages without a `task`). */
+		stage?: Snippet;
 	}
 
-	let { task, assetTasks, onremix, controls, action, resultView, empty }: Props = $props();
+	let { task, assetTasks, onremix, controls, action, resultView, empty, stage }: Props = $props();
 
-	const active = $derived(studio.active[task]);
-	const result = $derived(studio.results[task]);
-	const error = $derived(studio.errors[task]);
+	const active = $derived(task ? studio.active[task] : undefined);
+	const result = $derived(task ? studio.results[task] : undefined);
+	const error = $derived(task ? studio.errors[task] : undefined);
 
 	/** The ledger resident doing this job, for the memory line on the job card. */
 	const resident = $derived.by(() => {
@@ -52,7 +58,7 @@
 	// "Remix" from the Library tab: claim the asset meant for this task page
 	// and restore it into the form, the same as clicking it in the recent strip.
 	$effect(() => {
-		if (studio.remix?.task !== task) return;
+		if (!task || studio.remix?.task !== task) return;
 		const asset = takeRemix(task);
 		if (asset) onremix?.(asset);
 	});
@@ -69,11 +75,15 @@
 	</aside>
 
 	<div class="canvas">
-		{#if error}
+		{#if error && task}
 			<TaskError {task} message={error} />
 		{/if}
 		<div class="stage" class:busy={!!active}>
-			{#if active}
+			{#if stage}
+				<div class="result">
+					{@render stage()}
+				</div>
+			{:else if active && task}
 				<div class="jobcard" role="status" aria-live="polite">
 					<div class="jc-top">
 						<span class="spin" aria-hidden="true"></span>
@@ -109,18 +119,20 @@
 						</div>
 					{/if}
 				</div>
-			{:else if result}
+			{:else if result && resultView}
 				<div class="result">
 					{@render resultView(result)}
 				</div>
-			{:else}
+			{:else if empty}
 				<div class="idle">
 					{@render empty()}
 				</div>
 			{/if}
 		</div>
 
-		<RecentStrip tasks={assetTasks ?? [task]} refreshKey={result?.jobId ?? null} {onremix} />
+		{#if task}
+			<RecentStrip tasks={assetTasks ?? [task]} refreshKey={result?.jobId ?? null} {onremix} />
+		{/if}
 	</div>
 </div>
 
@@ -198,7 +210,7 @@
 		gap: 10px;
 		text-align: center;
 	}
-	.idle :global(.st-idle-ic) {
+	.stage :global(.st-idle-ic) {
 		display: grid;
 		place-items: center;
 		width: 52px;
@@ -209,13 +221,13 @@
 		color: var(--muted-foreground);
 		box-shadow: inset 0 1px 0 var(--inset-highlight);
 	}
-	.idle :global(.st-idle-t) {
+	.stage :global(.st-idle-t) {
 		margin-top: 4px;
 		font-size: var(--text-sm);
 		font-weight: 600;
 		color: var(--foreground);
 	}
-	.idle :global(.st-idle-p) {
+	.stage :global(.st-idle-p) {
 		max-width: 320px;
 		font-size: var(--text-xs);
 		line-height: 1.5;

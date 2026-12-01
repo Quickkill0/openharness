@@ -516,6 +516,11 @@ fn quant_label(path: &str) -> Option<String> {
     None
 }
 
+/// `mmproj-*.gguf` by file name: all a repo tree tells us before download.
+fn is_projector_file(path: &str) -> bool {
+    path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase().contains("mmproj")
+}
+
 fn split_group_stem(path: &str) -> Option<String> {
     crate::models::split_gguf::part(path).map(|p| p.stem.to_string())
 }
@@ -536,7 +541,9 @@ pub fn quant_fits(files: &[crate::models::hf::HfFile], free_mb: u64) -> Vec<Quan
 
     let mut fits: Vec<QuantFit> = files
         .iter()
-        .filter(|f| f.path.ends_with(".gguf"))
+        // A vision projector rides along with a quant (the Store queues it
+        // with the model); it is never a quant to pick on its own.
+        .filter(|f| f.path.ends_with(".gguf") && !is_projector_file(&f.path))
         .map(|f| {
             let split_stem = split_group_stem(&f.path);
             let effective_size = split_stem
@@ -842,6 +849,21 @@ mod tests {
         let best: Vec<_> = fits.iter().filter(|f| f.best).collect();
         assert_eq!(best.len(), 1);
         assert_eq!(best[0].path, "m-Q5_K_M.gguf");
+    }
+
+    #[test]
+    fn vision_projectors_are_never_quants() {
+        // Gemma-style repo: the F16 projector is small enough to "fit" and
+        // would otherwise show up as a quant (or win best on a tiny card).
+        let files = vec![
+            gguf("gemma-3-12b-it-Q4_K_M.gguf", 7),
+            gguf("mmproj-F16.gguf", 1),
+            gguf("sub/mmproj-model-f32.gguf", 1),
+        ];
+        let fits = quant_fits(&files, 24_000);
+        assert_eq!(fits.len(), 1);
+        assert_eq!(fits[0].path, "gemma-3-12b-it-Q4_K_M.gguf");
+        assert!(fits[0].best);
     }
 
     #[test]

@@ -17,7 +17,7 @@
 	import { onMount } from 'svelte';
 	import { startDownload, startRepoDownload, listDownloads } from '$lib/ipc/commands';
 	import { splitGgufPart, splitGgufFiles } from '$lib/splitGguf';
-	import { addJob, seedFromList } from '$lib/stores/downloads.svelte';
+	import { addJob, downloadStore, seedFromList } from '$lib/stores/downloads.svelte';
 	import { addToast } from '$lib/stores/toasts.svelte';
 	import { gpuStore } from '$lib/stores/gpu.svelte';
 	import { formatBytes, gbFromMb, pct } from '$lib/format';
@@ -160,6 +160,51 @@
 
 	function queueKey(path: string): string { return splitGgufPart(path)?.key ?? path; }
 
+	function isProjector(path: string): boolean {
+		return basename(path).toLowerCase().includes('mmproj');
+	}
+
+	/**
+	 * Vision repos ship a projector (mmproj GGUF) that lets their chat quants
+	 * read images. It is queued with a quant unless it is already installed or
+	 * downloading. F16 first, like registry::pair_vision picks at load time.
+	 */
+	const projector = $derived.by(() => {
+		const rank = (f: HfFile) => {
+			const n = basename(f.path).toLowerCase();
+			return n.includes('f16') ? 0 : n.includes('f32') ? 1 : 2;
+		};
+		return files
+			.filter((f) => f.path.toLowerCase().endsWith('.gguf') && isProjector(f.path) && !splitGgufPart(f.path))
+			.sort((a, b) => rank(a) - rank(b))[0] ?? null;
+	});
+
+	function projectorPending(p: HfFile): boolean {
+		if (isInstalled(p)) return true;
+		return [...downloadStore.jobs.values()].some((j) => j.repo_id === repoId && j.file === p.path
+			&& !['done', 'cancelled', 'failed'].includes(j.status));
+	}
+
+	/** Queue the repo's projector beside a chat quant; a failure only warns. */
+	async function queueProjector() {
+		const p = projector;
+		if (!p || projectorPending(p)) return;
+		try {
+			const jobId = await startDownload(repoId, revision, p);
+			addJob(seedJob(jobId, p));
+			addToast(`Also downloading ${basename(p.path)} so this model can read images`, 'info');
+		} catch (e: unknown) {
+			addToast(`The vision add-on (${basename(p.path)}) didn't start: ${String(e)}`, 'warning');
+		}
+	}
+
+	function seedJob(id: string, file: HfFile) {
+		const ts = Math.floor(Date.now() / 1000);
+		return { id, repo_id: repoId, revision, file: file.path, dest_path: '', total_bytes: file.size,
+			downloaded: 0, chunks: [], status: 'queued' as const, expected_sha256: file.sha256,
+			created_at: ts, updated_at: ts };
+	}
+
 	async function handleDownload(file: HfFile) {
 		const key = queueKey(file.path);
 		if (queueing.has(key)) return;
@@ -170,26 +215,15 @@
 				await startRepoDownload({ repoId, revision, files: members, format: 'gguf', task });
 				seedFromList(await listDownloads());
 				addToast(`Downloading ${basename(key)} (${members.length} parts)`, 'success');
+				await queueProjector();
 				ondownloadqueued?.();
 				return;
 			}
 			const jobId = await startDownload(repoId, revision, file);
 			// Seed a minimal job so the drawer shows it immediately.
-			addJob({
-				id: jobId,
-				repo_id: repoId,
-				revision,
-				file: file.path,
-				dest_path: '',
-				total_bytes: file.size,
-				downloaded: 0,
-				chunks: [],
-				status: 'queued',
-				expected_sha256: file.sha256,
-				created_at: Math.floor(Date.now() / 1000),
-				updated_at: Math.floor(Date.now() / 1000),
-			});
+			addJob(seedJob(jobId, file));
 			addToast(`Downloading ${basename(file.path)}`, 'success');
+			if (file.path.toLowerCase().endsWith('.gguf') && !isProjector(file.path)) await queueProjector();
 			ondownloadqueued?.();
 		} catch (e: unknown) {
 			addToast(`Download failed: ${String(e)}`, 'error');

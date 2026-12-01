@@ -22,6 +22,9 @@ pub struct MessageRecord {
     pub tokens: Option<TokenCounts>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub finish_reason: Option<String>,  // "stop" | "length" | "cancelled" | ...
+    /// Images attached to a user message (absolute paths in the assets dir).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub images: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -86,6 +89,19 @@ impl TranscriptWriter {
         tokens: Option<TokenCounts>,
         finish_reason: Option<String>,
     ) -> Result<(MessageMeta, MessageRecord), AppError> {
+        self.append_with_images(role, content, ts, tokens, finish_reason, &[]).await
+    }
+
+    /// Append a chat entry carrying attached images.
+    pub async fn append_with_images(
+        &mut self,
+        role: &str,
+        content: &str,
+        ts: i64,
+        tokens: Option<TokenCounts>,
+        finish_reason: Option<String>,
+        images: &[String],
+    ) -> Result<(MessageMeta, MessageRecord), AppError> {
         let record = MessageRecord {
             seq: self.next_seq,
             role: role.to_string(),
@@ -93,6 +109,7 @@ impl TranscriptWriter {
             ts,
             tokens,
             finish_reason,
+            images: images.to_vec(),
         };
         let mut line = serde_json::to_string(&record).map_err(|e| AppError::TranscriptIoError(format!("serialize: {}", e)))?;
         line.push('\n');
@@ -168,6 +185,22 @@ mod tests {
         let rec: MessageRecord = serde_json::from_str(line).unwrap();
         assert_eq!(rec.role, "user");
         assert!(rec.tokens.is_none() && rec.finish_reason.is_none());
+        assert!(rec.images.is_empty());
+    }
+
+    #[tokio::test]
+    async fn images_round_trip_and_stay_off_plain_lines() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("c3.jsonl");
+        let mut w = TranscriptWriter::open_or_create(path.clone()).await.unwrap();
+        let imgs = vec!["C:/a/inputs/cat.png".to_string()];
+        w.append_with_images("user", "what is this?", 1, None, None, &imgs).await.unwrap();
+        w.append("assistant", "a cat", 2, None, None).await.unwrap();
+        let all = read_messages(&path).await.unwrap();
+        assert_eq!(all[0].images, imgs);
+        assert!(all[1].images.is_empty());
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(raw.matches("\"images\"").count(), 1, "{raw}");
     }
 
     #[tokio::test]

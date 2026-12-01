@@ -60,6 +60,8 @@ pub struct SidecarArgs {
     /// Planner-chosen flags appended verbatim (`--n-cpu-moe`, `--moe-cache-mib`,
     /// `-ub`, `--fit off`, `-np`, `--metrics`, ...).
     pub extra_args: Vec<String>,
+    /// Vision projector GGUF (`--mmproj`) so the model can read images.
+    pub mmproj: Option<std::path::PathBuf>,
 }
 
 /// The llama-server argument list for `args` (pinned build, see
@@ -114,6 +116,14 @@ pub fn command_line(args: &SidecarArgs) -> Vec<std::ffi::OsString> {
     if let Some(a) = &args.alias {
         push("-a");
         push(a);
+    }
+    if let Some(p) = &args.mmproj {
+        push("--mmproj");
+        push(&p.to_string_lossy());
+        // A CPU-only load keeps the image encoder off the card too.
+        if args.n_gpu_layers == 0 {
+            push("--no-mmproj-offload");
+        }
     }
     for a in &args.extra_args {
         push(a);
@@ -348,7 +358,19 @@ mod command_line_tests {
             host: "127.0.0.1".into(),
             port: 9000,
             extra_args: vec!["--n-cpu-moe".into(), "47".into()],
+            mmproj: None,
         }
+    }
+
+    #[test]
+    fn vision_projector_rides_along_and_stays_off_the_card_on_cpu_loads() {
+        let gpu = SidecarArgs { mmproj: Some("C:/m/mmproj-F16.gguf".into()), ..base() };
+        let s = joined(&gpu);
+        assert!(s.contains("--mmproj C:/m/mmproj-F16.gguf"), "{s}");
+        assert!(!s.contains("--no-mmproj-offload"), "{s}");
+        let cpu = SidecarArgs { n_gpu_layers: 0, ..gpu };
+        assert!(joined(&cpu).contains("--no-mmproj-offload"));
+        assert!(!joined(&base()).contains("--mmproj"));
     }
 
     fn joined(a: &SidecarArgs) -> String {

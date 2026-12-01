@@ -10,7 +10,8 @@
 	 * model, with a "how much to change" strength) or an instruction edit (an
 	 * edit model such as Qwen-Image-Edit or FLUX.1 Kontext, where the prompt
 	 * says what to change). "Edit this image" on a result or in the Library
-	 * fills that slot.
+	 * fills that slot. "Describe" on a result hands it to the Describe tab, and
+	 * Describe's "Use as image prompt" fills the prompt here.
 	 */
 	import Icon from '$lib/components/shell/Icon.svelte';
 	import Slider from '$lib/components/ui/Slider.svelte';
@@ -22,8 +23,15 @@
 	import ImageInput from './ImageInput.svelte';
 	import { imageRemix, remixModelOf } from './remix';
 	import { fileSrc } from '$lib/ipc/backend';
-	import { studio, submitJob, takeImageInput } from '$lib/stores/studio.svelte';
+	import { studio, submitJob, takeImageInput, takePromptInput } from '$lib/stores/studio.svelte';
 	import type { Asset, InstalledModel } from '$lib/types';
+
+	interface Props {
+		/** "Send to Describe" on a result (the Studio page switches tabs). */
+		ondescribe?: (path: string) => void;
+	}
+
+	let { ondescribe }: Props = $props();
 
 	const TASK = 'text_to_image' as const;
 	const IMAGE_FILTER = (m: InstalledModel) => m.caps.workflows.includes('image');
@@ -130,6 +138,13 @@
 		if (!studio.imageInput) return;
 		const path = takeImageInput();
 		if (path) setInitImage(path);
+	});
+
+	// Describe's "Use as image prompt" hands text over through the store.
+	$effect(() => {
+		if (!studio.promptInput) return;
+		const text = takePromptInput();
+		if (text) prompt = text;
 	});
 
 	// Switching to a different model family re-resolves the active presets, so
@@ -365,6 +380,16 @@
 						>
 							<Icon name="pencil" size={13} /> Edit this image
 						</button>
+						{#if ondescribe}
+							<button
+								type="button"
+								class="wb-btn sm describe-btn"
+								onclick={() => ondescribe?.(out)}
+								title="Describe this image with a vision model"
+							>
+								<Icon name="eye" size={13} /> Describe
+							</button>
+						{/if}
 					</figure>
 				{/each}
 			</div>
@@ -396,11 +421,17 @@
 		width: fit-content;
 		max-width: 100%;
 	}
-	.edit-btn {
+	.edit-btn,
+	.describe-btn {
 		position: absolute;
-		right: 8px;
 		bottom: 8px;
 		background: color-mix(in oklch, var(--background) 85%, transparent);
 		backdrop-filter: blur(6px);
+	}
+	.edit-btn {
+		right: 8px;
+	}
+	.describe-btn {
+		left: 8px;
 	}
 </style>

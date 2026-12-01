@@ -55,8 +55,24 @@ pub async fn append_message(
     tokens: Option<crate::chat::transcript::TokenCounts>,
     finish_reason: Option<String>,
 ) -> Result<(MessageMeta, MessageRecord), AppError> {
+    append_message_with_images(pool, writer, conv_id, role, content, ts, tokens, finish_reason, &[]).await
+}
+
+/// `append_message` for a user turn with attached images.
+#[allow(clippy::too_many_arguments)]
+pub async fn append_message_with_images(
+    pool: &SqlitePool,
+    writer: &mut TranscriptWriter,
+    conv_id: &str,
+    role: &str,
+    content: &str,
+    ts: i64,
+    tokens: Option<crate::chat::transcript::TokenCounts>,
+    finish_reason: Option<String>,
+    images: &[String],
+) -> Result<(MessageMeta, MessageRecord), AppError> {
     // 1. JSONL append (canonical)
-    let (meta, record) = writer.append(role, content, ts, tokens, finish_reason).await?;
+    let (meta, record) = writer.append_with_images(role, content, ts, tokens, finish_reason, images).await?;
 
     // 2. DB tx: messages_index + messages_fts + conversations.updated_at
     let seq_i = meta.seq as i64;

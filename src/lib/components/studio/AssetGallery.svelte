@@ -21,9 +21,11 @@
 		onremix?: (asset: Asset) => void;
 		/** "Edit": open an image in the Image tab as the starting image. */
 		onedit?: (asset: Asset) => void;
+		/** "Describe": open an image in the Describe tab. */
+		ondescribe?: (asset: Asset) => void;
 	}
 
-	let { onremix, onedit }: Props = $props();
+	let { onremix, onedit, ondescribe }: Props = $props();
 
 	let assets = $state<Asset[]>([]);
 	let loading = $state(true);
@@ -301,6 +303,16 @@
 						<Icon name="pencil" size={14} /> Edit
 					</button>
 				{/if}
+				{#if selected.kind === 'image' && ondescribe}
+					<button
+						type="button"
+						class="wb-btn"
+						onclick={() => ondescribe?.(selected)}
+						title="Open in the Describe tab"
+					>
+						<Icon name="eye" size={14} /> Describe
+					</button>
+				{/if}
 				<button
 					type="button"
 					class="wb-btn primary grow"
@@ -520,6 +532,10 @@
 	.file {
 		font-size: var(--text-2xs);
 		color: var(--muted-foreground);
+	}
+	/* Up to six actions for an image: wrap rather than spill past the panel. */
+	.ins :global(.wb-ins-foot) {
+		flex-wrap: wrap;
 	}
 	.ins :global(.wb-ins-foot .grow) {
 		flex: 1;

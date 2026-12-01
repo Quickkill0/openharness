@@ -138,7 +138,12 @@
 
 	async function pick(m: InstalledModel) {
 		open = false;
-		if (ledgerStore.isLoaded(m.id) || ledgerStore.isLoading(m.id)) return;
+		if (ledgerStore.isLoading(m.id)) return;
+		// A vision model that was started before its mmproj file was installed
+		// runs without it; picking it again reloads it so it can read images.
+		const missingProjector = !!m.caps.vision && m.id === currentId && !engineStore.readsImages;
+		// While a reply streams the backend keeps the running server, so wait.
+		if (ledgerStore.isLoaded(m.id) && (!missingProjector || streaming)) return;
 		try {
 			const ok = await loadModel(m.id, 'text');
 			if (ok) addToast(`Loaded ${m.display_name}`, 'success');

@@ -303,6 +303,13 @@ export interface ModelCaps {
 	image_edit: boolean;
 	/** With image_edit: the model can't run without a starting image. */
 	edit_requires_image: boolean;
+	/**
+	 * Chat model that can read images: a vision projector (mmproj GGUF) from
+	 * the same repo is installed and loads with it.
+	 */
+	vision?: boolean;
+	/** The projector file loaded with `--mmproj` when `vision`. */
+	mmproj_path?: string | null;
 	/** Honest copy explaining why the model can't run, when it can't. */
 	reason: string | null;
 }
@@ -355,7 +362,15 @@ export type EngineStatus =
 	| { phase: 'installing'; variant: string; pct: number; bytes: number; total: number; stage: string;
 	  }
 	| { phase: 'loading'; model_id: string; launcher: EngineKind }
-	| { phase: 'ready'; model_id: string; port: number; ctx: number; launcher: EngineKind }
+	| {
+			phase: 'ready';
+			model_id: string;
+			port: number;
+			ctx: number;
+			launcher: EngineKind;
+			/** Launched with a vision projector, so it reads images now. */
+			vision?: boolean;
+	  }
 	/** `launcher` is absent when no load was involved (an install failure). */
 	| { phase: 'failed'; error: string; launcher?: EngineKind };
 
@@ -691,7 +706,12 @@ export interface MessageDto {
 	prompt_tokens?: number;
 	completion_tokens?: number;
 	finish_reason?: string;
+	/** Images attached to a user message (absolute asset paths). */
+	images?: string[];
 }
+
+/** Streamed by `describe_image` (Studio → Describe). */
+export type DescribeEvent = { type: 'started'; model_id: string } | { type: 'token'; delta: string };
 
 export interface ConversationSummaryDto {
 	id: string;

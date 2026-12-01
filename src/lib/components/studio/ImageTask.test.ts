@@ -254,7 +254,7 @@ describe('ImageTask starting image', () => {
 		await mountWith([QWEN_EDIT], [edited]);
 		await reuse(edited);
 
-		await waitFor(() => expect(screen.getByAltText('Your starting point')).toBeTruthy());
+		await waitFor(() => expect(screen.getByAltText('Starting image')).toBeTruthy());
 		expect(screen.getByLabelText('What to change')).toBe(promptBox());
 		expect(promptBox().value).toBe('add falling snow');
 		expect(checkedPill('Size')).toBe('Keep');
@@ -275,7 +275,7 @@ describe('ImageTask starting image', () => {
 		await mountWith([SD15], [i2i]);
 		await reuse(i2i);
 
-		await waitFor(() => expect(screen.getByAltText('Your starting point')).toBeTruthy());
+		await waitFor(() => expect(screen.getByAltText('Starting image')).toBeTruthy());
 		expect(screen.getByText('How much to change')).toBeTruthy();
 		expect(generateBtn().textContent).toContain('Generate');
 		await fireEvent.click(generateBtn());

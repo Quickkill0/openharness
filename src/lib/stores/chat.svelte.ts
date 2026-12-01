@@ -216,7 +216,8 @@ export async function saveSettings(settings: ConversationSettings): Promise<void
 	}
 }
 
-export async function sendMessage(content: string): Promise<void> {
+/** Send a user turn; `images` are asset-dir paths for a vision model to read. */
+export async function sendMessage(content: string, images: string[] = []): Promise<void> {
 	if (!_activeId) return;
 	_error = null;
 	const userMsg: MessageDto = {
@@ -224,10 +225,11 @@ export async function sendMessage(content: string): Promise<void> {
 		role: 'user',
 		content,
 		ts: Math.floor(Date.now() / 1000),
+		...(images.length ? { images } : {}),
 	};
 	_messages = [..._messages, userMsg]; // optimistic
 	try {
-		await send(_activeId, content);
+		await send(_activeId, content, images);
 	} catch (e) {
 		_error = String(e);
 		// Roll back optimistic insert

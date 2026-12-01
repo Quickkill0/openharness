@@ -1,68 +1,44 @@
 <script lang="ts">
 	/**
-	 * Starting-image slot for the Image page (img2img / edit). The user picks,
-	 * drops or pastes an image; it is saved under the assets dir and `value`
-	 * becomes its absolute path. "Send to Edit" sets `value` directly to an
-	 * existing library file.
+	 * One-image slot for Studio: the Image page's starting image (img2img /
+	 * edit) and the Describe page's image. The user picks, drops or pastes an
+	 * image; it is saved under the assets dir and `value` becomes its absolute
+	 * path. "Send to Edit" / "Send to Describe" set `value` directly to an
+	 * existing library file. `forVision` re-encodes WebP as PNG, which
+	 * llama-server's image loader can't read.
 	 */
 	import Icon from '$lib/components/shell/Icon.svelte';
 	import { fileSrc } from '$lib/ipc/backend';
-	import { saveImageInput } from '$lib/ipc/commands';
+	import { IMAGE_ACCEPT, imageFilesFrom, saveImageFile } from '$lib/imageUpload';
 	import { addToast } from '$lib/stores/toasts.svelte';
 
 	interface Props {
 		value: string | null;
 		/** The selected model can't run without an image. */
 		required?: boolean;
+		label?: string;
+		/** Shown next to the label; defaults to required/optional. */
+		hint?: string;
+		forVision?: boolean;
 		onchange: (path: string | null) => void;
 	}
 
-	let { value, required = false, onchange }: Props = $props();
+	let { value, required = false, label = 'Starting image', hint, forVision = false, onchange }: Props = $props();
 
-	const EXTS = ['png', 'jpg', 'jpeg', 'webp', 'bmp'];
-	const MIME_EXT: Record<string, string> = {
-		'image/png': 'png',
-		'image/jpeg': 'jpg',
-		'image/webp': 'webp',
-		'image/bmp': 'bmp',
-	};
-	const MAX_BYTES = 50 * 1024 * 1024;
+	// Both Studio pages that use this stay mounted, so ids must be unique.
+	const labelId = `img-input-${Math.random().toString(36).slice(2, 9)}`;
 
 	let fileEl = $state<HTMLInputElement>();
 	let dragging = $state(false);
 	let saving = $state(false);
 
-	function extOf(file: File): string | null {
-		const fromName = file.name.split('.').pop()?.toLowerCase() ?? '';
-		if (EXTS.includes(fromName)) return fromName;
-		return MIME_EXT[file.type] ?? null;
-	}
-
-	function readBase64(file: File): Promise<string> {
-		return new Promise((resolve, reject) => {
-			const r = new FileReader();
-			r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
-			r.onerror = () => reject(r.error ?? new Error('could not read the file'));
-			r.readAsDataURL(file);
-		});
-	}
-
 	async function accept(file: File | undefined | null) {
 		if (!file) return;
-		const ext = extOf(file);
-		if (!ext) {
-			addToast('Use a PNG, JPEG, WebP or BMP image.', 'error');
-			return;
-		}
-		if (file.size > MAX_BYTES) {
-			addToast('That image is over 50 MB. Pick a smaller one.', 'error');
-			return;
-		}
 		saving = true;
 		try {
-			onchange(await saveImageInput(await readBase64(file), ext));
+			onchange(await saveImageFile(file, { forVision }));
 		} catch (e) {
-			addToast(`Couldn't use that image: ${e}`, 'error');
+			addToast(`Couldn't use that image: ${e instanceof Error ? e.message : e}`, 'error');
 		} finally {
 			saving = false;
 		}
@@ -71,26 +47,26 @@
 	function onDrop(e: DragEvent) {
 		e.preventDefault();
 		dragging = false;
-		void accept(e.dataTransfer?.files?.[0]);
+		void accept(imageFilesFrom(e.dataTransfer)[0] ?? e.dataTransfer?.files?.[0]);
 	}
 
 	function onPaste(e: ClipboardEvent) {
-		const item = [...(e.clipboardData?.items ?? [])].find((i) => i.kind === 'file' && i.type.startsWith('image/'));
-		if (!item) return;
+		const file = imageFilesFrom(e.clipboardData)[0];
+		if (!file) return;
 		e.preventDefault();
-		void accept(item.getAsFile());
+		void accept(file);
 	}
 </script>
 
 <div class="st-field">
-	<span class="st-label" id="img-input-label">
-		Starting image
-		<span class="opt">{required ? 'required for this model' : 'optional'}</span>
+	<span class="st-label" id={labelId}>
+		{label}
+		<span class="opt">{hint ?? (required ? 'required for this model' : 'optional')}</span>
 	</span>
 	<input
 		bind:this={fileEl}
 		type="file"
-		accept=".png,.jpg,.jpeg,.webp,.bmp,image/png,image/jpeg,image/webp,image/bmp"
+		accept={IMAGE_ACCEPT}
 		class="sr-only"
 		tabindex="-1"
 		aria-hidden="true"
@@ -101,7 +77,7 @@
 	/>
 	{#if value}
 		<div class="filled">
-			<img src={fileSrc(value)} alt="Your starting point" />
+			<img src={fileSrc(value)} alt={label} />
 			<div class="acts">
 				<button type="button" class="wb-btn sm" onclick={() => fileEl?.click()} disabled={saving}>
 					<Icon name="refresh" size={13} /> Replace
@@ -115,7 +91,7 @@
 		<button
 			type="button"
 			class="drop {dragging ? 'over' : ''} {required ? 'req' : ''}"
-			aria-labelledby="img-input-label"
+			aria-labelledby={labelId}
 			disabled={saving}
 			onclick={() => fileEl?.click()}
 			onpaste={onPaste}

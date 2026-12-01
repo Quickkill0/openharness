@@ -11,8 +11,16 @@
 	import SpeechTask from '$lib/components/studio/SpeechTask.svelte';
 	import TranscribeTask from '$lib/components/studio/TranscribeTask.svelte';
 	import VideoTask from '$lib/components/studio/VideoTask.svelte';
+	import DescribeTask from '$lib/components/studio/DescribeTask.svelte';
 	import AssetGallery from '$lib/components/studio/AssetGallery.svelte';
-	import { initStudio, requestImageInput, requestRemix, studio } from '$lib/stores/studio.svelte';
+	import {
+		initStudio,
+		requestDescribeInput,
+		requestImageInput,
+		requestPromptInput,
+		requestRemix,
+		studio,
+	} from '$lib/stores/studio.svelte';
 	import { remixTarget } from '$lib/components/studio/studioMeta';
 	import type { Asset, GenerationTask } from '$lib/types';
 	import type { IconName } from '$lib/components/shell/Icon.svelte';
@@ -22,6 +30,7 @@
 		{ id: 'video', label: 'Video', icon: 'film', task: 'text_to_video' },
 		{ id: 'speech', label: 'Speech', icon: 'speaker', task: 'text_to_speech' },
 		{ id: 'transcribe', label: 'Transcribe', icon: 'mic', task: 'transcribe' },
+		{ id: 'describe', label: 'Describe', icon: 'eye' },
 		{ id: 'library', label: 'Library', icon: 'folder' },
 	];
 
@@ -71,6 +80,18 @@
 		active = 'image';
 	}
 
+	/** "Send to Describe" (Library or an Image result): open Describe with this image. */
+	function sendToDescribe(path: string) {
+		requestDescribeInput(path);
+		active = 'describe';
+	}
+
+	/** Describe's "Use as image prompt": open the Image tab with that text. */
+	function useAsImagePrompt(text: string) {
+		requestPromptInput(text);
+		active = 'image';
+	}
+
 	function onTabKey(e: KeyboardEvent, i: number) {
 		if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
 		e.preventDefault();
@@ -116,7 +137,7 @@
 
 	<div class="body">
 		<div id="studio-panel-image" role="tabpanel" aria-labelledby="studio-tab-image" class="panel" hidden={active !== 'image'}>
-			<ImageTask />
+			<ImageTask ondescribe={sendToDescribe} />
 		</div>
 		<div id="studio-panel-video" role="tabpanel" aria-labelledby="studio-tab-video" class="panel" hidden={active !== 'video'}>
 			<VideoTask />
@@ -127,9 +148,12 @@
 		<div id="studio-panel-transcribe" role="tabpanel" aria-labelledby="studio-tab-transcribe" class="panel" hidden={active !== 'transcribe'}>
 			<TranscribeTask />
 		</div>
+		<div id="studio-panel-describe" role="tabpanel" aria-labelledby="studio-tab-describe" class="panel" hidden={active !== 'describe'}>
+			<DescribeTask active={active === 'describe'} onuseprompt={useAsImagePrompt} />
+		</div>
 		{#if active === 'library'}
 			<div id="studio-panel-library" role="tabpanel" aria-labelledby="studio-tab-library" class="panel">
-				<AssetGallery onremix={remixFromLibrary} onedit={editFromLibrary} />
+				<AssetGallery onremix={remixFromLibrary} onedit={editFromLibrary} ondescribe={(a) => sendToDescribe(a.path)} />
 			</div>
 		{/if}
 	</div>

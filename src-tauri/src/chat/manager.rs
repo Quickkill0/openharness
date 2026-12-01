@@ -41,6 +41,19 @@ pub enum ChatEvent {
     Error { conv_id: String, error: String },
 }
 
+/// Streamed to the Studio Describe page over its own Channel: one image, one
+/// prompt, no conversation and nothing persisted.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DescribeEvent {
+    /// The vision model began answering (the image is encoded).
+    Started { model_id: String },
+    Token { delta: String },
+}
+
+/// Most a description may run, so a looping model can't stream forever.
+const DESCRIBE_MAX_TOKENS: u32 = 1536;
+
 // ---------------------------------------------------------------------------
 // Actor command enum
 // ---------------------------------------------------------------------------
@@ -49,7 +62,18 @@ pub enum ChatCmd {
     SendMessage {
         conv_id: String,
         content: String,
+        /// Validated image paths attached to this user turn.
+        images: Vec<String>,
         reply: oneshot::Sender<Result<(), AppError>>,
+    },
+    /// Describe one image with the loaded vision model. Replies with the
+    /// full text once the stream ends; tokens go to `events` as they arrive.
+    Describe {
+        image: String,
+        prompt: String,
+        events: tauri::ipc::Channel<DescribeEvent>,
+        cancel: CancellationToken,
+        reply: oneshot::Sender<Result<String, AppError>>,
     },
     CancelStream {
         conv_id: String,
@@ -83,6 +107,9 @@ pub struct ChatHandle {
     tx: mpsc::Sender<ChatCmd>,
     bcast: broadcast::Sender<ChatEvent>,
     pub subscriber_abort: Arc<TokioMutex<Option<tokio::task::AbortHandle>>>,
+    /// Stop switch for the running Describe. Lives on the handle, not in the
+    /// actor, because the actor is busy draining that very stream.
+    describe_cancel: Arc<std::sync::Mutex<Option<CancellationToken>>>,
 }
 
 impl ChatHandle {
@@ -90,10 +117,15 @@ impl ChatHandle {
         &self,
         conv_id: String,
         content: String,
+        images: Vec<String>,
     ) -> Result<(), AppError> {
+        let images = super::vision::validate_images(&images)?;
+        if content.trim().is_empty() && images.is_empty() {
+            return Err(AppError::Other("Type a message or attach an image.".into()));
+        }
         let (reply, recv) = oneshot::channel();
         self.tx
-            .send(ChatCmd::SendMessage { conv_id, content, reply })
+            .send(ChatCmd::SendMessage { conv_id, content, images, reply })
             .await
             .map_err(|_| AppError::Other("chat actor unavailable".into()))?;
         recv.await
@@ -128,6 +160,40 @@ impl ChatHandle {
             .map_err(|_| AppError::Other("chat actor unavailable".into()))?;
         recv.await
             .map_err(|_| AppError::Other("chat actor dropped reply".into()))?
+    }
+
+    /// Describe `image` with the loaded vision model, streaming to `events`.
+    /// A new Describe stops the previous one.
+    pub async fn describe(
+        &self,
+        image: String,
+        prompt: String,
+        events: tauri::ipc::Channel<DescribeEvent>,
+    ) -> Result<String, AppError> {
+        let image = super::vision::validate_images(std::slice::from_ref(&image))?.remove(0);
+        let cancel = CancellationToken::new();
+        if let Some(prev) = self.describe_slot().replace(cancel.clone()) {
+            prev.cancel();
+        }
+        // A finished token left in the slot is harmless: cancelling it is a no-op.
+        let (reply, recv) = oneshot::channel();
+        self.tx
+            .send(ChatCmd::Describe { image, prompt, events, cancel, reply })
+            .await
+            .map_err(|_| AppError::Other("chat actor unavailable".into()))?;
+        recv.await
+            .map_err(|_| AppError::Other("chat actor dropped reply".into()))?
+    }
+
+    /// Stop the running Describe, if any. Its partial text is kept.
+    pub fn cancel_describe(&self) {
+        if let Some(t) = self.describe_slot().take() {
+            t.cancel();
+        }
+    }
+
+    fn describe_slot(&self) -> std::sync::MutexGuard<'_, Option<CancellationToken>> {
+        self.describe_cancel.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub async fn subscribe(&self) -> broadcast::Receiver<ChatEvent> {
@@ -166,6 +232,7 @@ pub fn start(
         tx: tx.clone(),
         bcast: bcast_tx.clone(),
         subscriber_abort: Arc::new(TokioMutex::new(None)),
+        describe_cancel: Arc::new(std::sync::Mutex::new(None)),
     };
 
     let bcast_tx_loop = bcast_tx.clone();
@@ -191,11 +258,11 @@ pub fn start(
                 }
 
                 // -------------------------------------------------------
-                ChatCmd::SendMessage { conv_id, content, reply } => {
+                ChatCmd::SendMessage { conv_id, content, images, reply } => {
                     let _reservation = activity_writer.reserve().await;
                     // 1. Engine must be in Ready state
-                    let (model_id, port) = match engine.status().await {
-                        EngineStatus::Ready { model_id, port, .. } => (model_id, port),
+                    let (model_id, port, sees_images) = match engine.status().await {
+                        EngineStatus::Ready { model_id, port, vision, .. } => (model_id, port, vision),
                         _ => {
                             let err = AppError::ChatNotReady;
                             let _ = bcast_tx_loop.send(ChatEvent::Error {
@@ -206,6 +273,12 @@ pub fn start(
                             continue;
                         }
                     };
+                    // 1b. Images need a model that can see them; refuse before
+                    // storing a turn the model would only describe as missing.
+                    if !images.is_empty() && !sees_images {
+                        let _ = reply.send(Err(AppError::Other(super::vision::NOT_VISION.into())));
+                        continue;
+                    }
 
                     // 2. Cancel any in-flight stream on this conversation
                     if let Some(conv) = active.get_mut(&conv_id) {
@@ -263,7 +336,7 @@ pub fn start(
                     let user_seq = {
                         let conv_entry = active.get_mut(&conv_id).unwrap();
                         let now = Utc::now().timestamp();
-                        match persist::append_message(
+                        match persist::append_message_with_images(
                             &pool,
                             &mut conv_entry.writer,
                             &conv_id,
@@ -272,6 +345,7 @@ pub fn start(
                             now,
                             None,
                             None,
+                            &images,
                         )
                         .await
                         {
@@ -297,7 +371,11 @@ pub fn start(
                     {
                         let pool_title = pool.clone();
                         let conv_id_t = conv_id.clone();
-                        let seed = content.clone();
+                        let seed = if content.trim().is_empty() {
+                            "Image".to_string()
+                        } else {
+                            content.clone()
+                        };
                         tokio::spawn(async move {
                             let _ =
                                 persist::derive_and_set_title(&pool_title, &conv_id_t, &seed)
@@ -317,6 +395,7 @@ pub fn start(
                         &conv_id,
                         &model_id,
                         port,
+                        sees_images,
                     ))
                     .await;
                 }
@@ -347,8 +426,8 @@ pub fn start(
                 // -------------------------------------------------------
                 ChatCmd::Regenerate { conv_id, seq, reply } => {
                     let _reservation = activity_writer.reserve().await;
-                    let (model_id, port) = match engine.status().await {
-                        EngineStatus::Ready { model_id, port, .. } => (model_id, port),
+                    let (model_id, port, sees_images) = match engine.status().await {
+                        EngineStatus::Ready { model_id, port, vision, .. } => (model_id, port, vision),
                         _ => {
                             let _ = reply.send(Err(AppError::ChatNotReady));
                             continue;
@@ -394,14 +473,88 @@ pub fn start(
                         &conv_id,
                         &model_id,
                         port,
+                        sees_images,
                     ))
                     .await;
+                }
+
+                // -------------------------------------------------------
+                ChatCmd::Describe { image, prompt, events, cancel, reply } => {
+                    let _reservation = activity_writer.reserve().await;
+                    let (model_id, port, sees_images) = match engine.status().await {
+                        EngineStatus::Ready { model_id, port, vision, .. } => (model_id, port, vision),
+                        _ => {
+                            let _ = reply.send(Err(AppError::Other(
+                                "Load a vision model first.".into(),
+                            )));
+                            continue;
+                        }
+                    };
+                    if !sees_images {
+                        let _ = reply.send(Err(AppError::Other(super::vision::NOT_VISION.into())));
+                        continue;
+                    }
+                    let out = activity_writer
+                        .during(&model_id, describe_image(&http, &events, &model_id, port, &image, &prompt, cancel))
+                        .await;
+                    let _ = reply.send(out);
                 }
             }
         }
     });
 
     handle
+}
+
+/// Prompt used when the Describe page's prompt box is empty.
+pub const DEFAULT_DESCRIBE_PROMPT: &str = "Describe this image in detail.";
+
+/// Stream one description of `image` from the vision model on `port`.
+/// Returns the prose (thinking stripped); on Stop, the text so far.
+async fn describe_image(
+    http: &reqwest::Client,
+    events: &tauri::ipc::Channel<DescribeEvent>,
+    model_id: &str,
+    port: u16,
+    image: &str,
+    prompt: &str,
+    cancel: CancellationToken,
+) -> Result<String, AppError> {
+    let prompt = if prompt.trim().is_empty() { DEFAULT_DESCRIBE_PROMPT } else { prompt.trim() };
+    let content = super::vision::message_content(prompt, &[image.to_string()], true).await;
+    if !content.is_array() || content.as_array().is_some_and(|parts| parts.len() < 2) {
+        return Err(AppError::Other("Can't use that image: the file can't be read".into()));
+    }
+    let body = serde_json::json!({
+        "model": model_id,
+        "messages": [{ "role": "user", "content": content }],
+        "stream": true,
+        "max_tokens": DESCRIBE_MAX_TOKENS,
+        // Low temperature: a description should be faithful, not creative.
+        "temperature": 0.2,
+    });
+    let _ = events.send(DescribeEvent::Started { model_id: model_id.to_string() });
+    let mut rx = stream_chat(http.clone(), port, body, cancel.clone());
+    let mut text = String::new();
+    while let Some(chunk) = rx.recv().await {
+        match chunk {
+            Ok(SseChunk::Delta(d)) => {
+                text.push_str(&d);
+                let _ = events.send(DescribeEvent::Token { delta: d });
+            }
+            Ok(SseChunk::Done) => break,
+            // Thinking, usage and finish reason aren't shown here.
+            Ok(_) => {}
+            Err(_) if cancel.is_cancelled() => break,
+            Err(e) if text.is_empty() => return Err(e),
+            // A transport error mid-stream keeps what arrived.
+            Err(_) => break,
+        }
+    }
+    if text.contains("<think>") {
+        text = super::reasoning::extract_thinking(&text).0.trim().to_string();
+    }
+    Ok(text)
 }
 
 /// Stream one assistant turn for a conversation whose transcript already ends
@@ -419,6 +572,8 @@ async fn stream_turn(
     conv_id: &str,
     model_id: &str,
     port: u16,
+    // The running server was launched with a vision projector (`EngineStatus::Ready::vision`).
+    sees_images: bool,
 ) {
     // Load full conversation history for the request.
     let history = match persist::load_conversation_messages(pool, conv_id).await {
@@ -451,11 +606,12 @@ async fn stream_turn(
             messages_json.push(serde_json::json!({ "role": "system", "content": sp }));
         }
     }
-    messages_json.extend(
-        history
-            .iter()
-            .map(|m| serde_json::json!({ "role": m.role, "content": m.content })),
-    );
+    // Earlier turns' images go to the model only if it can see them; after a
+    // switch to a text-only model they become a short note instead.
+    for m in &history {
+        let content = super::vision::message_content(&m.content, &m.images, sees_images).await;
+        messages_json.push(serde_json::json!({ "role": m.role, "content": content }));
+    }
     // Build request body with the full sampling parameter set.
     let mut body = serde_json::json!({
         "model": model_id,

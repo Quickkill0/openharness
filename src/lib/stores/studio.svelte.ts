@@ -69,6 +69,10 @@ let _eviction = $state<EvictionPrompt | null>(null);
 let _remix = $state<{ task: GenerationTask; asset: Asset } | null>(null);
 /** "Send to Edit": an image path waiting for the Image page's starting-image slot. */
 let _imageInput = $state<string | null>(null);
+/** "Send to Describe": an image path waiting for the Describe page. */
+let _describeInput = $state<string | null>(null);
+/** "Use as image prompt": Describe output waiting for the Image page's prompt. */
+let _promptInput = $state<string | null>(null);
 /** Params snapshot per running job so results can show what produced them. */
 const jobParams = new Map<string, { task: GenerationTask; params: Record<string, unknown> }>();
 /**
@@ -126,6 +130,12 @@ export const studio = {
 	},
 	get imageInput() {
 		return _imageInput;
+	},
+	get describeInput() {
+		return _describeInput;
+	},
+	get promptInput() {
+		return _promptInput;
 	},
 	/**
 	 * Every task with a job in flight: Studio task pages plus headless jobs
@@ -450,6 +460,30 @@ export function takeImageInput(): string | null {
 	const path = _imageInput;
 	_imageInput = null;
 	return path;
+}
+
+/** "Send to Describe": hand an image to the Describe page. */
+export function requestDescribeInput(path: string): void {
+	_describeInput = path;
+}
+
+/** Claim the pending Describe image (null when none is waiting). */
+export function takeDescribeInput(): string | null {
+	const path = _describeInput;
+	_describeInput = null;
+	return path;
+}
+
+/** "Use as image prompt": hand text to the Image page's prompt box. */
+export function requestPromptInput(text: string): void {
+	_promptInput = text;
+}
+
+/** Claim the pending Image prompt (null when none is waiting). */
+export function takePromptInput(): string | null {
+	const text = _promptInput;
+	_promptInput = null;
+	return text;
 }
 
 export function clearError(task: GenerationTask): void {
