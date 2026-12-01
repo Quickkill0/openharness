@@ -929,5 +929,219 @@ class CancelBeforeStartTests(unittest.TestCase):
             tmp.cleanup()
 
 
+class ImageEditTests(unittest.TestCase):
+    """Starting-image support in text_to_image (img2img + instruction edit).
+    Stdlib-only: diffusers is replaced by a fake module where needed."""
+
+    def setUp(self):
+        from openharness_worker.pipelines import text_to_image as t2i
+
+        self.t2i = t2i
+        t2i._cache.clear()
+        self.addCleanup(t2i._cache.clear)
+
+    def test_init_image_defaults_size_to_none_and_strength(self):
+        p = self.t2i.parse_params(
+            {"model": "m", "prompt": "p", "init_image": "C:/in/photo.JPG"}
+        )
+        self.assertEqual(p["init_image"], "C:/in/photo.JPG")
+        self.assertIsNone(p["width"])
+        self.assertIsNone(p["height"])
+        self.assertEqual(p["strength"], 0.6)
+        # Without a starting image the old 1024 default stays.
+        q = self.t2i.parse_params({"model": "m", "prompt": "p"})
+        self.assertEqual((q["width"], q["height"]), (1024, 1024))
+        self.assertIsNone(q["init_image"])
+
+    def test_init_image_validation(self):
+        t2i = self.t2i
+        with self.assertRaises(ValueError):
+            t2i.parse_params({"model": "m", "prompt": "p", "init_image": "C:/in/a.gif"})
+        for bad in (0, -0.1, 1.5):
+            with self.assertRaises(ValueError):
+                t2i.parse_params(
+                    {"model": "m", "prompt": "p", "init_image": "a.png", "strength": bad}
+                )
+        with self.assertRaises(ValueError):
+            t2i.parse_params(
+                {"model": "m", "prompt": "p", "init_image": "a.png", "width": 512}
+            )
+
+    def test_qwen_edit_gguf_needs_image(self):
+        base = {
+            "model": "C:/m/qwen-image-edit.gguf",
+            "prompt": "make it night",
+            "gguf": True,
+            "companion_arch": "qwen_image_edit",
+        }
+        with self.assertRaises(ValueError):
+            self.t2i.parse_params(base)
+        p = self.t2i.parse_params({**base, "init_image": "C:/in/a.png"})
+        self.assertEqual(p["companion_arch"], "qwen_image_edit")
+        self.assertEqual(p["arch"], "qwen_image_edit")
+
+    def test_flux_kontext_single_file_arch(self):
+        p = self.t2i.parse_params({"model": "k.safetensors", "prompt": "p", "arch": "flux_kontext"})
+        self.assertEqual(p["arch"], "flux_kontext")
+
+    def test_min_img2img_strength_keeps_one_step(self):
+        t2i = self.t2i
+        f, n = t2i._min_img2img_strength, t2i._img2img_steps
+        sdxl, flux = "StableDiffusionXLImg2ImgPipeline", "FluxImg2ImgPipeline"
+        self.assertEqual(f(sdxl, 30, 0.6), 0.6)
+        for steps in (4, 8, 12, 30):
+            self.assertGreaterEqual(n(sdxl, steps, f(sdxl, steps, 0.05)), 1)
+        self.assertLessEqual(f(sdxl, 1, 0.05), 1.0)
+        # FLUX/Qwen round up: 12 steps at 0.05 already runs one step, so the
+        # strength stays and progress counts that one step.
+        self.assertEqual(n(flux, 12, 0.05), 1)
+        self.assertEqual(f(flux, 12, 0.05), 0.05)
+        self.assertEqual(n("QwenImageImg2ImgPipeline", 30, 0.6), 18)
+
+    def test_single_checkpoint_repo_folder_resolves_to_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            ckpt = repo / "flux1-kontext-dev.safetensors"
+            ckpt.write_bytes(b"")
+            self.assertEqual(self.t2i._single_checkpoint(repo), ckpt)
+            # A plain file passes through.
+            self.assertEqual(self.t2i._single_checkpoint(ckpt), ckpt)
+            # Two root checkpoints: ambiguous, keep the folder.
+            (repo / "other.safetensors").write_bytes(b"")
+            self.assertEqual(self.t2i._single_checkpoint(repo), repo)
+            # A diffusers folder stays a folder.
+            (repo / "other.safetensors").unlink()
+            (repo / "model_index.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(self.t2i._single_checkpoint(repo), repo)
+
+    def test_fit_size_keeps_aspect_on_multiples_of_16(self):
+        w, h = self.t2i._fit_size(1920, 1080, 1024 * 1024)
+        self.assertEqual((w % 16, h % 16), (0, 0))
+        self.assertAlmostEqual(w / h, 1920 / 1080, delta=0.03)
+        self.assertLess(abs(w * h - 1024 * 1024) / (1024 * 1024), 0.05)
+        self.assertEqual(self.t2i._fit_size(800, 800, 512 * 512), (512, 512))
+
+    def test_companion_pipeline_class(self):
+        with tempfile.TemporaryDirectory() as d:
+            comp = Path(d)
+            self.assertEqual(self.t2i._companion_pipeline_class(comp, "X"), "X")
+            (comp / "model_index.json").write_text(
+                json.dumps({"_class_name": "QwenImageEditPipeline"}), encoding="utf-8"
+            )
+            self.assertEqual(
+                self.t2i._companion_pipeline_class(comp, "X"), "QwenImageEditPipeline"
+            )
+            (comp / "model_index.json").write_text("not json", encoding="utf-8")
+            self.assertEqual(self.t2i._companion_pipeline_class(comp, "X"), "X")
+
+    def _fake_diffusers(self):
+        """Install a fake `diffusers` exposing the img2img siblings."""
+        import types
+
+        made = []
+
+        class _Base:
+            def __init__(self):
+                self.offload_calls = 0
+
+            def enable_model_cpu_offload(self):
+                self.offload_calls += 1
+
+        def sibling(name):
+            def from_pipe(cls, pipe):
+                inst = cls()
+                inst.source = pipe
+                made.append(inst)
+                return inst
+
+            return type(name, (_Base,), {"from_pipe": classmethod(from_pipe)})
+
+        mod = types.ModuleType("diffusers")
+        for target in self.t2i._IMG2IMG.values():
+            setattr(mod, target, sibling(target))
+        prev = sys.modules.get("diffusers")
+        sys.modules["diffusers"] = mod
+        self.addCleanup(
+            lambda: sys.modules.__setitem__("diffusers", prev)
+            if prev is not None
+            else sys.modules.pop("diffusers", None)
+        )
+        return _Base, made
+
+    def test_pipeline_for_routes_modes_and_caches_img2img(self):
+        base_cls, made = self._fake_diffusers()
+        t2i = self.t2i
+        SDXL = type("StableDiffusionXLPipeline", (base_cls,), {})
+        pipe = SDXL()
+        t2i._remember(("k",), pipe, offload=False)
+
+        self.assertEqual(t2i._pipeline_for(pipe, False), (pipe, "txt2img"))
+        chosen, mode = t2i._pipeline_for(pipe, True)
+        self.assertEqual(mode, "img2img")
+        self.assertEqual(type(chosen).__name__, "StableDiffusionXLImg2ImgPipeline")
+        self.assertIs(chosen.source, pipe)
+        # Second img2img call reuses the wrapper (no second from_pipe).
+        again, _ = t2i._pipeline_for(pipe, True)
+        self.assertIs(again, chosen)
+        self.assertEqual(len(made), 1)
+
+    def test_pipeline_for_reinstalls_offload_hooks_on_switch(self):
+        base_cls, _ = self._fake_diffusers()
+        t2i = self.t2i
+        Qwen = type("QwenImagePipeline", (base_cls,), {})
+        pipe = Qwen()
+        t2i._remember(("k",), pipe, offload=True)
+
+        # The base pipeline installed the hooks at load: no re-install.
+        t2i._pipeline_for(pipe, False)
+        self.assertEqual(pipe.offload_calls, 0)
+        derived, _ = t2i._pipeline_for(pipe, True)
+        self.assertEqual(derived.offload_calls, 1)
+        t2i._pipeline_for(pipe, True)
+        self.assertEqual(derived.offload_calls, 1)
+        # Back to text-to-image: the base pipeline takes the hooks back.
+        t2i._pipeline_for(pipe, False)
+        self.assertEqual(pipe.offload_calls, 1)
+
+    def test_pipeline_for_edit_models(self):
+        base_cls, made = self._fake_diffusers()
+        t2i = self.t2i
+        Kontext = type("FluxKontextPipeline", (base_cls,), {})
+        QwenEdit = type("QwenImageEditPlusPipeline", (base_cls,), {})
+        k = Kontext()
+        t2i._remember(("k",), k, offload=False)
+        self.assertEqual(t2i._pipeline_for(k, True), (k, "edit"))
+        self.assertEqual(t2i._pipeline_for(k, False), (k, "txt2img"))
+        q = QwenEdit()
+        t2i._remember(("q",), q, offload=False)
+        self.assertEqual(t2i._pipeline_for(q, True), (q, "edit"))
+        with self.assertRaises(ValueError):
+            t2i._pipeline_for(q, False)
+        self.assertEqual(made, [])
+
+    def test_pipeline_for_rejects_pipeline_without_img2img(self):
+        self._fake_diffusers()
+        Odd = type("SanaPipeline", (), {})
+        pipe = Odd()
+        self.t2i._remember(("k",), pipe, offload=False)
+        with self.assertRaises(ValueError):
+            self.t2i._pipeline_for(pipe, True)
+
+    def test_call_kwargs_filters_by_signature(self):
+        class P:
+            def __call__(self, prompt, image=None, strength=0.8, guidance_scale=5.0):
+                pass
+
+        class Kw:
+            def __call__(self, prompt, **kwargs):
+                pass
+
+        args = {"prompt": "p", "width": 64, "image": 1, "strength": 0.5, "true_cfg_scale": 4}
+        self.assertEqual(
+            self.t2i._call_kwargs(P(), args), {"prompt": "p", "image": 1, "strength": 0.5}
+        )
+        self.assertEqual(self.t2i._call_kwargs(Kw(), args), args)
+
+
 if __name__ == "__main__":
     unittest.main()

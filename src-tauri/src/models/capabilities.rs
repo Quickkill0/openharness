@@ -81,6 +81,16 @@ pub struct ModelCaps {
     /// `gguf_diffusion`; the worker keys its assembly path on it.
     #[serde(default)]
     pub companion_arch: Option<String>,
+    /// Instruction-edit image model (FLUX.1 Kontext, Qwen-Image-Edit): it reads
+    /// a starting image and the prompt says what to change. No img2img
+    /// `strength` applies. Plain text-to-image models can still start from an
+    /// image (img2img) without this flag.
+    #[serde(default)]
+    pub image_edit: bool,
+    /// With `image_edit`: the model can't run without a starting image
+    /// (Qwen-Image-Edit). Kontext without one is a text-to-image model.
+    #[serde(default)]
+    pub edit_requires_image: bool,
     /// Honest copy explaining why the model can't run, when it can't.
     pub reason: Option<String>,
 }
@@ -279,6 +289,30 @@ fn detect_image_arch(m: &InstalledModel) -> &'static str {
     }
 }
 
+/// Instruction-edit family from catalog signals: `Some(requires_image)` for an
+/// edit model, `None` for a plain generator. Name tokens are the only signal
+/// HF gives (edit and base releases share a `pipeline_tag` and, for Qwen
+/// GGUFs, the `qwen_image` architecture).
+fn image_edit_kind(m: &InstalledModel) -> Option<bool> {
+    let hay = format!("{} {}", m.repo_id, m.display_name).to_lowercase();
+    let squashed: String = hay.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if squashed.contains("qwenimageedit") {
+        Some(true)
+    } else if squashed.contains("kontext") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn with_edit_kind(mut caps: ModelCaps, m: &InstalledModel) -> ModelCaps {
+    if let Some(requires_image) = image_edit_kind(m) {
+        caps.image_edit = true;
+        caps.edit_requires_image = requires_image;
+    }
+    caps
+}
+
 fn not_runnable(reason: &str) -> ModelCaps {
     ModelCaps { reason: Some(reason.into()), ..Default::default() }
 }
@@ -347,7 +381,7 @@ fn resolve_other_gguf(m: &InstalledModel) -> ModelCaps {
     // later phases. `reason` stays None: the model IS runnable once its companion
     // files are present (presence is a UI/command concern, not a caps field, per
     // the read-time-pure invariant).
-    if let Some(caps) = resolve_diffusion_gguf(&arch_lc) {
+    if let Some(caps) = diffusion_gguf_caps(m, &arch_lc) {
         return caps;
     }
     ModelCaps {
@@ -355,6 +389,21 @@ fn resolve_other_gguf(m: &InstalledModel) -> ModelCaps {
         workflows: vec![Workflow::Chat],
         ..Default::default()
     }
+}
+
+/// `resolve_diffusion_gguf` plus the edit split: Qwen-Image-Edit GGUFs carry
+/// the same `qwen_image` architecture as the text-to-image release, so the
+/// name tells them apart, and they need their own companion pack (it adds the
+/// vision processor) and pipeline.
+fn diffusion_gguf_caps(m: &InstalledModel, arch_lc: &str) -> Option<ModelCaps> {
+    let caps = resolve_diffusion_gguf(arch_lc)?;
+    if caps.companion_arch.as_deref() == Some("qwen_image") && image_edit_kind(m).is_some() {
+        return Some(ModelCaps {
+            companion_arch: Some("qwen_image_edit".into()),
+            ..with_edit_kind(caps, m)
+        });
+    }
+    Some(caps)
 }
 
 /// Route a single-file GGUF whose `general.architecture` names a diffusion
@@ -422,9 +471,20 @@ pub fn resolve(m: &InstalledModel) -> ModelCaps {
                 workflows: vec![Workflow::Embeddings],
                 ..Default::default()
             },
-            Capability::ImageGen => not_runnable(
-                "GGUF diffusion checkpoints aren't supported — install the safetensors or diffusers release instead",
-            ),
+            // A card tagged text-to-image / image-to-image: a diffusion
+            // transformer we have a loader for (Qwen-Image, Qwen-Image-Edit)
+            // runs; any other diffusion GGUF stays refused.
+            Capability::ImageGen => m
+                .architecture
+                .as_deref()
+                .map(str::to_lowercase)
+                .and_then(|arch| diffusion_gguf_caps(m, &arch))
+                .filter(|caps| caps.workflows.contains(&Workflow::Image))
+                .unwrap_or_else(|| {
+                    not_runnable(
+                        "GGUF diffusion checkpoints aren't supported — install the safetensors or diffusers release instead",
+                    )
+                }),
             Capability::Speech => not_runnable(
                 "GGUF speech models aren't supported — transcription runs faster-whisper (CTranslate2) repos",
             ),
@@ -444,10 +504,13 @@ pub fn resolve(m: &InstalledModel) -> ModelCaps {
         return not_runnable(QWEN_TTS_SAFETENSORS_REASON);
     }
     match m.task.as_deref() {
-        Some("text-to-image") | Some("image-to-image") => ModelCaps {
-            image_arch: Some(detect_image_arch(m).into()),
-            ..worker("text_to_image", Workflow::Image)
-        },
+        Some("text-to-image") | Some("image-to-image") => with_edit_kind(
+            ModelCaps {
+                image_arch: Some(detect_image_arch(m).into()),
+                ..worker("text_to_image", Workflow::Image)
+            },
+            m,
+        ),
         Some("text-to-video") | Some("image-to-video") => worker("text_to_video", Workflow::Video),
         Some("automatic-speech-recognition") => worker("transcribe", Workflow::Transcribe),
         Some("text-to-speech") if is_vibevoice(m) => ModelCaps {
@@ -825,6 +888,47 @@ mod tests {
         assert_eq!(caps.companion_arch.as_deref(), Some("qwen_image"));
         assert!(caps.reason.is_none());
         assert!(!caps.workflows.contains(&Workflow::Chat));
+    }
+
+    #[test]
+    fn qwen_image_edit_gguf_gets_edit_companion_and_flags() {
+        // Same `qwen_image` arch as the text-to-image release; the name splits
+        // them. Both card shapes (no tag / image-to-image tag) must route.
+        for (cap, task) in [
+            (Capability::Other, None),
+            (Capability::ImageGen, Some("image-to-image")),
+        ] {
+            let mut m = model("gguf", cap, task, Some("qwen_image"));
+            m.repo_id = "QuantStack/Qwen-Image-Edit-2511-GGUF".into();
+            m.display_name = "Qwen Image Edit 2511 Q6_K".into();
+            let caps = resolve(&m);
+            assert_eq!(caps.pipeline.as_deref(), Some("text_to_image"));
+            assert_eq!(caps.workflows, vec![Workflow::Image]);
+            assert!(caps.gguf_diffusion);
+            assert_eq!(caps.companion_arch.as_deref(), Some("qwen_image_edit"));
+            assert!(caps.image_edit);
+            assert!(caps.edit_requires_image);
+        }
+        // The text-to-image release keeps its own pack and no edit flags.
+        let mut m = model("gguf", Capability::ImageGen, Some("text-to-image"), Some("qwen_image"));
+        m.repo_id = "city96/Qwen-Image-gguf".into();
+        let caps = resolve(&m);
+        assert_eq!(caps.companion_arch.as_deref(), Some("qwen_image"));
+        assert!(!caps.image_edit);
+    }
+
+    #[test]
+    fn kontext_dir_is_an_optional_image_edit_model() {
+        let mut m = model("diffusers-dir", Capability::ImageGen, Some("image-to-image"), None);
+        m.repo_id = "black-forest-labs/FLUX.1-Kontext-dev".into();
+        let caps = resolve(&m);
+        assert_eq!(caps.pipeline.as_deref(), Some("text_to_image"));
+        assert_eq!(caps.image_arch.as_deref(), Some("flux"));
+        assert!(caps.image_edit);
+        assert!(!caps.edit_requires_image);
+        // A plain generator is not an edit model.
+        m.repo_id = "black-forest-labs/FLUX.1-schnell".into();
+        assert!(!resolve(&m).image_edit);
     }
 
     #[test]

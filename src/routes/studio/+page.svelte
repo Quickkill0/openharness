@@ -12,7 +12,7 @@
 	import TranscribeTask from '$lib/components/studio/TranscribeTask.svelte';
 	import VideoTask from '$lib/components/studio/VideoTask.svelte';
 	import AssetGallery from '$lib/components/studio/AssetGallery.svelte';
-	import { initStudio, requestRemix, studio } from '$lib/stores/studio.svelte';
+	import { initStudio, requestImageInput, requestRemix, studio } from '$lib/stores/studio.svelte';
 	import { remixTarget } from '$lib/components/studio/studioMeta';
 	import type { Asset, GenerationTask } from '$lib/types';
 	import type { IconName } from '$lib/components/shell/Icon.svelte';
@@ -63,6 +63,12 @@
 		if (!target) return;
 		requestRemix(target.task, asset);
 		active = target.tab;
+	}
+
+	/** Library "Edit": open the Image tab with this image as the starting image. */
+	function editFromLibrary(asset: Asset) {
+		requestImageInput(asset.path);
+		active = 'image';
 	}
 
 	function onTabKey(e: KeyboardEvent, i: number) {
@@ -123,7 +129,7 @@
 		</div>
 		{#if active === 'library'}
 			<div id="studio-panel-library" role="tabpanel" aria-labelledby="studio-tab-library" class="panel">
-				<AssetGallery onremix={remixFromLibrary} />
+				<AssetGallery onremix={remixFromLibrary} onedit={editFromLibrary} />
 			</div>
 		{/if}
 	</div>

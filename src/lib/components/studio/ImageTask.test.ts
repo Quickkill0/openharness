@@ -25,10 +25,11 @@ vi.mock('$lib/ipc/commands', async (importOriginal) => {
 		...actual,
 		listLocalModels: vi.fn(async () => structuredClone(catalog.models)),
 		listAssets: vi.fn(async () => structuredClone(catalog.assets)),
+		generateImage: vi.fn(async () => ({ outcome: 'submitted', job_id: 'job-edit-1' })),
 	};
 });
 
-import { listLocalModels } from '$lib/ipc/commands';
+import { generateImage, listLocalModels } from '$lib/ipc/commands';
 import ImageTask from './ImageTask.svelte';
 
 function deferred<T>() {
@@ -63,6 +64,8 @@ function imageModel(id: string, path: string, arch: string, name: string): Insta
 			image_arch: arch,
 			gguf_diffusion: false,
 			companion_arch: null,
+			image_edit: false,
+			edit_requires_image: false,
 			reason: null,
 		},
 	};
@@ -70,6 +73,10 @@ function imageModel(id: string, path: string, arch: string, name: string): Insta
 
 const SD15 = imageModel('sd15', 'C:\\models\\sd15', 'sd', 'Stable Diffusion 1.5');
 const SDXL = imageModel('sdxl', 'C:\\models\\sdxl-base', 'sdxl', 'SDXL base');
+const QWEN_EDIT: InstalledModel = (() => {
+	const m = imageModel('qwen-edit', 'C:\\models\\qwen-edit', 'sdxl', 'Qwen-Image-Edit 2511');
+	return { ...m, caps: { ...m.caps, image_arch: null, image_edit: true, edit_requires_image: true } };
+})();
 
 function imageAsset(id: string, prompt: string, params: Record<string, unknown>): Asset {
 	return {
@@ -220,5 +227,68 @@ describe('ImageTask remix', () => {
 		expect(widthSelect().value).toBe('1024');
 		expect(stepsInput().value).toBe('40');
 		expect(document.querySelector('.wb-banner.warn')).toBeNull();
+	});
+});
+
+describe('ImageTask starting image', () => {
+	const generateBtn = () => screen.getByRole('button', { name: /^(Generate|Edit image)$/ }) as HTMLButtonElement;
+	const promptBox = () => document.getElementById('img-prompt') as HTMLTextAreaElement;
+
+	it('an edit model blocks Generate until a starting image is added', async () => {
+		const plain = imageAsset('a-plain', 'a red bicycle', { model: QWEN_EDIT.local_path });
+		await mountWith([QWEN_EDIT], [plain]);
+		await fireEvent.input(promptBox(), { target: { value: 'make it blue' } });
+
+		expect(screen.getByText(/required for this model/)).toBeTruthy();
+		expect(screen.getByText(/edits an existing image/)).toBeTruthy();
+		expect(generateBtn().disabled).toBe(true);
+	});
+
+	it('remixing an edit run restores the starting image and its edit wording', async () => {
+		const edited = imageAsset('a-edit', 'add falling snow', {
+			model: QWEN_EDIT.local_path,
+			init_image: 'C:\\assets\\inputs\\input-1.png',
+			steps: 30,
+			guidance: 4,
+		});
+		await mountWith([QWEN_EDIT], [edited]);
+		await reuse(edited);
+
+		await waitFor(() => expect(screen.getByAltText('Your starting point')).toBeTruthy());
+		expect(screen.getByLabelText('What to change')).toBe(promptBox());
+		expect(promptBox().value).toBe('add falling snow');
+		expect(checkedPill('Size')).toBe('Keep');
+		// Edit models take no strength.
+		expect(screen.queryByText('How much to change')).toBeNull();
+		expect(generateBtn().textContent).toContain('Edit image');
+		expect(generateBtn().disabled).toBe(false);
+	});
+
+	it('image-to-image on a regular model sends the image and strength but no size', async () => {
+		const i2i = imageAsset('a-i2i', 'watercolour version', {
+			model: SD15.local_path,
+			init_image: 'C:\\assets\\img-7.png',
+			strength: 0.35,
+			steps: 25,
+			guidance: 7,
+		});
+		await mountWith([SD15], [i2i]);
+		await reuse(i2i);
+
+		await waitFor(() => expect(screen.getByAltText('Your starting point')).toBeTruthy());
+		expect(screen.getByText('How much to change')).toBeTruthy();
+		expect(generateBtn().textContent).toContain('Generate');
+		await fireEvent.click(generateBtn());
+
+		await waitFor(() => expect(vi.mocked(generateImage)).toHaveBeenCalled());
+		const params = vi.mocked(generateImage).mock.calls.at(-1)![0];
+		expect(params).toMatchObject({
+			model: SD15.local_path,
+			prompt: 'watercolour version',
+			init_image: 'C:\\assets\\img-7.png',
+			strength: 0.35,
+		});
+		expect(params).not.toHaveProperty('width');
+		expect(params).not.toHaveProperty('height');
 	});
 });

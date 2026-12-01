@@ -5,6 +5,12 @@
 	 * Advanced disclosure. The preset mappings are capability-adaptive: they
 	 * follow the selected model's `caps.image_arch` (SD 1.5 sizes are 512-class,
 	 * SDXL/FLUX 1024-class; turbo models pin guidance to 1.0 and run few steps).
+	 *
+	 * An optional starting image turns the run into image-to-image (a regular
+	 * model, with a "how much to change" strength) or an instruction edit (an
+	 * edit model such as Qwen-Image-Edit or FLUX.1 Kontext, where the prompt
+	 * says what to change). "Edit this image" on a result or in the Library
+	 * fills that slot.
 	 */
 	import Icon from '$lib/components/shell/Icon.svelte';
 	import Slider from '$lib/components/ui/Slider.svelte';
@@ -13,9 +19,10 @@
 	import AdvancedSection from './AdvancedSection.svelte';
 	import OptionPills from './OptionPills.svelte';
 	import RemixNote from './RemixNote.svelte';
+	import ImageInput from './ImageInput.svelte';
 	import { imageRemix, remixModelOf } from './remix';
 	import { fileSrc } from '$lib/ipc/backend';
-	import { studio, submitJob } from '$lib/stores/studio.svelte';
+	import { studio, submitJob, takeImageInput } from '$lib/stores/studio.svelte';
 	import type { Asset, InstalledModel } from '$lib/types';
 
 	const TASK = 'text_to_image' as const;
@@ -33,9 +40,17 @@
 	let guidance = $state(7);
 	let numImages = $state(1);
 	let seed = $state('');
+	/** Starting image path (img2img / edit), or null for text-to-image. */
+	let initImage = $state<string | null>(null);
+	let strength = $state(0.6);
+
+	/** Instruction-edit model: the prompt says what to change, no strength. */
+	const isEdit = $derived(!!selected?.caps.image_edit);
+	const needsImage = $derived(!!selected?.caps.edit_requires_image);
+	const missingImage = $derived(needsImage && !initImage);
 
 	const active = $derived(studio.active[TASK]);
-	const canSubmit = $derived(!!model && prompt.trim().length > 0 && !active);
+	const canSubmit = $derived(!!model && prompt.trim().length > 0 && !missingImage && !active);
 
 	const SIZES = [512, 640, 768, 832, 896, 1024, 1152, 1216, 1344];
 	const sizeOptions = SIZES.map((n) => ({ value: String(n), label: `${n} px` }));
@@ -61,6 +76,8 @@
 
 	type Quality = 'fast' | 'balanced' | 'best';
 	type SizeKey = 'square' | 'portrait' | 'wide';
+	/** 'match' keeps the starting image's size (width/height are not sent). */
+	type SizeChoice = SizeKey | 'match';
 
 	/** steps + guidance per quality level, by architecture family. */
 	const qualityMap = $derived.by((): Record<Quality, { steps: number; guidance: number }> => {
@@ -84,7 +101,9 @@
 
 	// null = the numbers were edited by hand (custom) — no pill lights up.
 	let quality = $state<Quality | null>('balanced');
-	let sizePreset = $state<SizeKey | null>('square');
+	let sizePreset = $state<SizeChoice | null>('square');
+	/** Width/height go to the worker unless the output matches the starting image. */
+	const matchImage = $derived(!!initImage && sizePreset === 'match');
 
 	function applyQuality(q: Quality) {
 		quality = q;
@@ -92,11 +111,26 @@
 		guidance = qualityMap[q].guidance;
 	}
 
-	function applySize(s: SizeKey) {
+	function applySize(s: SizeChoice) {
 		sizePreset = s;
+		if (s === 'match') return;
 		width = sizeMap[s].w;
 		height = sizeMap[s].h;
 	}
+
+	/** Fill (or clear) the starting-image slot; a new image keeps its own size. */
+	function setInitImage(path: string | null) {
+		initImage = path;
+		if (path) sizePreset = 'match';
+		else if (sizePreset === 'match') applySize('square');
+	}
+
+	// "Edit this image" from the Library hands a path over through the store.
+	$effect(() => {
+		if (!studio.imageInput) return;
+		const path = takeImageInput();
+		if (path) setInitImage(path);
+	});
 
 	// Switching to a different model family re-resolves the active presets, so
 	// e.g. picking sdxl-turbo lands on steps 4 / guidance 1.0 automatically.
@@ -114,13 +148,19 @@
 			model,
 			prompt: prompt.trim(),
 			arch: arch || selected?.caps.image_arch || detectArch(model),
-			width,
-			height,
 			steps,
 			// Turbo-class models only work at cfg 1.0 — the slider is hidden.
 			guidance: isTurbo ? 1.0 : guidance,
 			num_images: numImages,
 		};
+		if (!matchImage) {
+			params.width = width;
+			params.height = height;
+		}
+		if (initImage) {
+			params.init_image = initImage;
+			if (!isEdit) params.strength = strength;
+		}
 		if (negative.trim()) params.negative_prompt = negative.trim();
 		if (seed.trim()) params.seed = Number(seed.trim());
 		await submitJob(TASK, params);
@@ -145,11 +185,14 @@
 		negative = r.negative;
 		seed = r.seed;
 		if (r.numImages !== undefined) numImages = r.numImages;
+		setInitImage(r.initImage);
+		if (r.strength !== undefined) strength = r.strength;
 		remixNote = r.note;
 		if (r.model === null) return;
 		// Presets go to custom, so the family effect leaves the numbers alone.
+		// A run that kept its starting image's size keeps doing so.
 		quality = null;
-		sizePreset = null;
+		sizePreset = r.initImage && r.width === undefined ? 'match' : null;
 		model = r.model;
 		if (r.arch !== undefined) arch = r.arch;
 		if (r.width !== undefined) width = r.width;
@@ -170,27 +213,44 @@
 			onmodel={(m) => (selected = m)}
 		/>
 
+		<ImageInput value={initImage} required={needsImage} onchange={setInitImage} />
+		{#if missingImage}
+			<p class="wb-help">This model edits an existing image. Add a starting image to use it.</p>
+		{/if}
+
 		<div class="st-field">
-			<label for="img-prompt" class="st-label">Prompt</label>
+			<label for="img-prompt" class="st-label">
+				{initImage && isEdit ? 'What to change' : 'Prompt'}
+			</label>
 			<textarea
 				id="img-prompt"
 				class="wb-input"
 				bind:value={prompt}
 				rows="5"
-				placeholder="A lighthouse at dawn, oil painting"
+				placeholder={initImage && isEdit
+					? 'Make it night time and add falling snow'
+					: initImage
+						? 'Describe the image you want it to become'
+						: 'A lighthouse at dawn, oil painting'}
 			></textarea>
 		</div>
+
+		{#if initImage && !isEdit}
+			<Slider bind:value={strength} min={0.05} max={1} step={0.05} label="How much to change" />
+			<p class="wb-help">Low keeps the picture close to the original; high mostly follows the prompt.</p>
+		{/if}
 
 		<OptionPills
 			label="Size"
 			value={sizePreset}
-			hint={`${width} × ${height}`}
+			hint={matchImage ? 'Same as the starting image' : `${width} × ${height}`}
 			options={[
+				...(initImage ? [{ value: 'match', label: 'Keep' }] : []),
 				{ value: 'square', label: 'Square' },
 				{ value: 'portrait', label: 'Portrait' },
 				{ value: 'wide', label: 'Widescreen' },
 			]}
-			onselect={(v) => applySize(v as SizeKey)}
+			onselect={(v) => applySize(v as SizeChoice)}
 		/>
 
 		<OptionPills
@@ -283,7 +343,7 @@
 	{#snippet action()}
 		<button type="button" class="wb-btn primary" disabled={!canSubmit} onclick={generate}>
 			<Icon name="sparkles" size={15} />
-			{active ? 'Generating…' : 'Generate'}
+			{active ? 'Generating…' : initImage && isEdit ? 'Edit image' : 'Generate'}
 		</button>
 	{/snippet}
 
@@ -291,11 +351,21 @@
 		<div class="flex w-full max-w-3xl flex-col items-center gap-3">
 			<div class="grid w-full gap-3 {result.outputs.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}">
 				{#each result.outputs as out (out)}
-					<img
-						src={fileSrc(out)}
-						alt={String(result.params['prompt'] ?? 'Generated image')}
-						class="st-out mx-auto max-h-[58vh] w-auto max-w-full"
-					/>
+					<figure class="out">
+						<img
+							src={fileSrc(out)}
+							alt={String(result.params['prompt'] ?? 'Generated image')}
+							class="st-out mx-auto max-h-[58vh] w-auto max-w-full"
+						/>
+						<button
+							type="button"
+							class="wb-btn sm edit-btn"
+							onclick={() => setInitImage(out)}
+							title="Use this image as the starting image"
+						>
+							<Icon name="pencil" size={13} /> Edit this image
+						</button>
+					</figure>
 				{/each}
 			</div>
 			<p class="st-cap">
@@ -314,6 +384,23 @@
 	{#snippet empty()}
 		<span class="st-idle-ic"><Icon name="image" size={24} /></span>
 		<b class="st-idle-t">Nothing generated yet</b>
-		<p class="st-idle-p">Pick a model, describe the image and press Generate.</p>
+		<p class="st-idle-p">Pick a model, describe the image and press Generate. Add a starting image to change an existing picture.</p>
 	{/snippet}
 </TaskShell>
+
+<style>
+	/* Shrink-wrap the image so the button sits on its corner, not the canvas edge. */
+	.out {
+		position: relative;
+		margin: 0 auto;
+		width: fit-content;
+		max-width: 100%;
+	}
+	.edit-btn {
+		position: absolute;
+		right: 8px;
+		bottom: 8px;
+		background: color-mix(in oklch, var(--background) 85%, transparent);
+		backdrop-filter: blur(6px);
+	}
+</style>
